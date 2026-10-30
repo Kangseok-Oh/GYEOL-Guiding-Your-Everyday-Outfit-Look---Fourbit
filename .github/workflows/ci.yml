@@ -23,7 +23,8 @@ jobs:
       - uses: actions/checkout@v7
 
       # version을 지정하지 않으면 pyproject.toml의 required-version(0.12)을 따른다
-      - uses: astral-sh/setup-uv@v10
+      # setup-uv는 v10 같은 major 태그를 제공하지 않아 정확한 버전으로 고정한다
+      - uses: astral-sh/setup-uv@v10.3.3
         with:
           enable-cache: true
 
