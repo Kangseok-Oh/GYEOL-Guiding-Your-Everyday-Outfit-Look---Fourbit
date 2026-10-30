@@ -8,6 +8,9 @@ paths:
   raw_dir: data/raw            # H&M 원본
   processed_dir: data/processed
   translation_csv: data/processed/translations.csv
+  products: data/processed/products.parquet    # src/contracts/schemas.py Product
+  users: data/processed/users.parquet          # User
+  events: data/processed/events.parquet        # Event (시뮬레이터 배치 출력)
   splits_dir: data/splits      # train/valid/test parquet
   models_dir: models           # models/<model>/v<N>/ + meta.json
   index_dir: models/faiss
