@@ -1,9 +1,9 @@
 # 시뮬레이터 설정 (소유: A 데이터·평가). 코드 수정 없이 이 파일로 동작을 바꿀 수 있어야 한다 (명세).
 # 페르소나별 파라미터는 Retailrocket·H&M 실제 데이터로 보정해서 채운다. (TBD)
 
-scale:
-  n_users: 10000
-  n_events: 1000000
+scale:                         # 사용자·로그 규모의 유일한 정의 위치. config.yaml에 중복 기재하지 않는다.
+  n_users: 10000               # (명세) 1만 명 이상
+  n_events: 1000000            # (명세) 100만 건 이상
   new_item_ratio: null         # (TBD) 최근 7일 이내 등록 상품 비율
 
 personas:                      # (명세) 최소 6종. ratio 합계 = 1.0

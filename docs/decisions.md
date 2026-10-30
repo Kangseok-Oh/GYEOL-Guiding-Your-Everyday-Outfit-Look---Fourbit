@@ -8,6 +8,9 @@
 | 2 | 2026-10-03 | 행동 로그는 시뮬레이터로 생성하고 `impression` 이벤트를 추가 | Ranking 네거티브(노출 후 비클릭)와 CTR 정의에 필요 | A |
 | 3 | 2026-10-03 | 범주형 컬럼은 사전 매핑, `prod_name`·`detail_desc`만 1회 번역 후 결과 CSV 사용 | 한국어 쿼리 대응, 런타임 외부 API 호출 없음 | A |
 | 4 | 2026-10-03 | 학습·임베딩·인덱스 빌드는 실행 컨테이너 밖 일회성 작업으로 분리, GPU는 override 파일로만 사용 | CPU 최소 사양에서 실행 보장 | D |
+| 5 | 2026-10-30 | uv는 0.12로 고정하고 `pyproject.toml`의 `required-version`으로 강제 | 팀원 간 lock 형식·해석 차이 방지 | D |
+| 6 | 2026-10-30 | `n_users`·`n_events`는 `configs/simulator.yaml`의 `scale`에만 둔다 | 두 파일에 중복되면 한쪽만 바뀌어 지표 분모 등이 어긋난다 | D (A 공유 필요) |
+| 7 | 2026-10-30 | 시드는 `config.yaml`의 `seed`만 사용하고, `PYTHONHASHSEED`는 실행 환경(.env, Dockerfile)에서 지정 | 실행 중 설정은 현재 프로세스의 hash·set 순서에 효과가 없어 재현성이 깨진다 | D |
 
 ## 미결 사항
 
