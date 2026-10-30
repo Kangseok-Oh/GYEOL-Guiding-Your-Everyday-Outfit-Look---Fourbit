@@ -165,10 +165,37 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 
 ## 9. Git 규칙
 
-- `main`에 직접 push하지 않는다. 브랜치는 `<역할>/<주제>` (예: `a/simulator-impression`).
-- 커밋 메시지는 Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`).
-- PR 전에 `ruff`, `mypy`, `pytest`를 모두 통과시킨다. 교차 검증 짝(A↔C, B↔D)이 리뷰한다.
+- `main`에 직접 push하지 않는다. 브랜치는 `<역할>/<주제>`, 주제는 영어 kebab-case (예: `a/simulator-impression`, `d/recommend-api-stub`).
+- PR 전에 `ruff`, `mypy`, `pytest`를 모두 통과시킨다. 교차 검증 짝(A↔C, B↔D)이 리뷰한다. 단, 뼈대 작업(저장소 규칙, CI, 공통 기반)은 CI 통과 후 리뷰 없이 머지한다.
+- 머지는 squash merge만 쓴다. `main`에는 PR 제목이 그대로 커밋 메시지로 남는다.
 - `data/`, `models/`, H&M 원본 이미지, 대용량 파일은 커밋하지 않는다.
+
+### 커밋 메시지 · PR 제목 형식
+
+커밋 메시지와 PR 제목은 같은 형식을 쓴다. PR 제목은 CI(`PR Title` 워크플로의 `pr-title` job)가 검사한다.
+
+```
+<type>(<scope>): <요약>
+
+<본문: 무엇을, 왜 (선택)>
+
+Refs: #<이슈/PR 번호> (선택)
+```
+
+| 항목 | 규칙 |
+|---|---|
+| type | `feat` 기능 · `fix` 버그 · `refactor` 동작 변경 없는 구조 개선 · `perf` 성능 · `test` 테스트 · `docs` 문서 · `chore` 설정·의존성 · `ci` CI |
+| scope (필수) | A `simulator` `data` `evaluation` · B `search` `abtest` `dashboard` · C `candidate` `ranking` `session` `features` `retrain` · D `reranking` `serving` `feature-store` `monitor` `docker` · 공용 `contracts` `config` `common` `repo` |
+| 요약 | 한국어, "~추가", "~수정"처럼 끝낸다. 50자 이내, 마침표 없음 |
+| `!` | 다른 사람 코드를 깨는 변경(계약, API 응답 규격 등)은 type(scope) 뒤에 `!`를 붙인다 |
+
+예시:
+
+```
+feat(serving): 추천 API 응답 모델과 stub 파이프라인 추가
+fix(simulator): 세션 종료 시 cart 이벤트가 누락되는 문제 수정
+feat(contracts)!: Event에 position 필드 추가
+```
 
 ## 10. 에이전트 작업 원칙
 

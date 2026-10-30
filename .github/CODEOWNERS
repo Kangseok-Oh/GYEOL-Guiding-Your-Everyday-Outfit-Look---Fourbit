@@ -1,0 +1,50 @@
+# 모듈 소유권 (AGENTS.md 2장). 해당 경로를 바꾸는 PR에 소유자가 자동으로 리뷰어로 지정된다.
+# 아래쪽 규칙이 위쪽 규칙보다 우선한다.
+#
+# A 데이터·평가: @NoEyeAnchovy (남윤서)
+# B 검색·실험:   @sowon1110   (김소원)
+# C 추천 모델:   @davychung   (정승현)
+# D 서빙·인프라: @Kangseok-Oh (오강석, 저장소 관리)
+
+# 저장소 규칙 · 공통 기반 (D 리드)
+/AGENTS.md                        @Kangseok-Oh
+/CLAUDE.md                        @Kangseok-Oh
+/.github/                         @Kangseok-Oh
+/src/common/                      @Kangseok-Oh
+
+# A 데이터·평가
+/src/simulator/                   @NoEyeAnchovy
+/src/data/                        @NoEyeAnchovy
+/src/evaluation/                  @NoEyeAnchovy
+
+# B 검색·실험
+/src/search/                      @sowon1110
+/src/abtest/                      @sowon1110
+/dashboard/                       @sowon1110
+
+# C 추천 모델
+/src/recommendation/candidate/    @davychung
+/src/recommendation/ranking/      @davychung
+/src/recommendation/session/      @davychung
+/src/features/                    @davychung
+/src/pipeline/retrain/            @davychung
+
+# D 서빙·인프라
+/src/recommendation/reranking/    @Kangseok-Oh
+/src/serving/                     @Kangseok-Oh
+/src/feature_store/               @Kangseok-Oh
+/src/pipeline/monitor/            @Kangseok-Oh
+/docker/                          @Kangseok-Oh
+/docker-compose*.yml              @Kangseok-Oh
+
+# C·D 공동: 오프라인 파이프라인 러너
+/src/recommendation/pipeline.py   @davychung @Kangseok-Oh
+
+# 공용 파일: 4명 합의 후에만 변경
+/src/contracts/                   @NoEyeAnchovy @sowon1110 @davychung @Kangseok-Oh
+/configs/                         @NoEyeAnchovy @sowon1110 @davychung @Kangseok-Oh
+/pyproject.toml                   @NoEyeAnchovy @sowon1110 @davychung @Kangseok-Oh
+/uv.lock                          @NoEyeAnchovy @sowon1110 @davychung @Kangseok-Oh
+
+# 시뮬레이터 설정은 A 소유 (configs/ 공용 규칙보다 우선)
+/configs/simulator.yaml           @NoEyeAnchovy
