@@ -1,0 +1,80 @@
+# 공용 설정 파일. 변경은 4명 합의 후에만 한다 (AGENTS.md 2장).
+# 값의 출처: (명세) = 39번 과제 명세, (팀) = 팀 설계 결정, (TBD) = 미정
+
+seed: 42                       # (명세) 시뮬레이터·분할·학습 공통
+
+paths:
+  data_dir: data
+  raw_dir: data/raw            # H&M 원본
+  processed_dir: data/processed
+  translation_csv: data/processed/translations.csv
+  splits_dir: data/splits      # train/valid/test parquet
+  models_dir: models           # models/<model>/v<N>/ + meta.json
+  index_dir: models/faiss
+  reports_dir: docs
+
+data:
+  n_products: 50000            # (명세)
+  n_users: 10000               # (명세)
+  n_events: 1000000            # (명세)
+  split:                       # (명세) 시간 기반 8:1:1
+    train: 0.8
+    valid: 0.1
+    test: 0.1
+  negative_sampling:
+    two_tower_ratio: 4         # (명세) 랜덤 1:4
+    ranking: impression_no_click   # (명세)
+
+search:
+  default_k: 10                # (명세)
+  clip_model: null             # (TBD) 한국어 지원 CLIP 후보 비교 후 결정
+  index_type: ivf_pq           # (명세) ivf_pq | hnsw
+  nprobe: 16                   # (TBD) 튜닝 대상
+  hnsw_ef_search: 64           # (TBD) 튜닝 대상
+  image_batch_size: 32         # (명세 권장)
+
+recommendation:
+  default_top_n: 10            # (명세)
+  candidate_n: 300             # (명세) 300개 이상
+  reranking:
+    max_same_category_streak: 2    # (명세) 동일 카테고리 연속 3개 이상 금지
+    exploration_slots: [1, 2]      # (명세) 상위 N개 중 1~2개
+    mab_algorithm: epsilon_greedy  # (명세) epsilon_greedy | ucb
+    epsilon: 0.1                   # (TBD)
+    cold_start_min_events: 5       # (명세) 이력 5개 미만은 인기+트렌딩
+    new_item_days: 7               # (명세) 등록 7일 이내 노출 보장
+  strategy: full_pipeline      # (명세) config로 전략 교체
+
+evaluation:
+  search_k: 10                 # (명세)
+  recommend_k: 50              # (명세)
+  targets:                     # (명세)
+    search_mrr: 0.55
+    search_ndcg_at_10: 0.50
+    recall_at_300: 0.30
+    ranking_auc: 0.70
+    hitrate_at_50: 0.20
+    ndcg_at_50: 0.08
+    coverage: 0.20
+
+latency:                       # (명세) 측정 조건
+  warmup_calls: 10
+  measured_calls: 100
+  percentile: 95
+  budgets_ms:
+    search_api: 200
+    recommend_api: 200
+    candidate_generation: 100
+    feature_lookup: 10
+
+feature_store:
+  redis_maxmemory_policy: allkeys-lru   # (명세 권장)
+
+continuous_training:
+  monitor_metrics: [hitrate_at_50, ctr]   # (명세)
+  hitrate_threshold: 0.20                 # (TBD) 알림 임계값
+  retrain_new_log_threshold: 10000        # (명세 예시)
+
+abtest:
+  confidence_level: 0.95       # (명세) 95% 신뢰구간
+  test: chi_square             # (명세) chi_square | z_test

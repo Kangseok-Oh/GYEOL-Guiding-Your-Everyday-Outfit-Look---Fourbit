@@ -1,0 +1,25 @@
+# 시뮬레이터 설정 (소유: A 데이터·평가). 코드 수정 없이 이 파일로 동작을 바꿀 수 있어야 한다 (명세).
+# 페르소나별 파라미터는 Retailrocket·H&M 실제 데이터로 보정해서 채운다. (TBD)
+
+scale:
+  n_users: 10000
+  n_events: 1000000
+  new_item_ratio: null         # (TBD) 최근 7일 이내 등록 상품 비율
+
+personas:                      # (명세) 최소 6종. ratio 합계 = 1.0
+  trendsetter:      { ratio: 0.17 }   # 트렌드세터
+  pragmatist:       { ratio: 0.17 }   # 실용주의자
+  value_seeker:     { ratio: 0.17 }   # 가성비추구
+  brand_loyal:      { ratio: 0.17 }   # 브랜드충성
+  impulse_buyer:    { ratio: 0.16 }   # 충동구매
+  careful_explorer: { ratio: 0.16 }   # 신중탐색
+  # 각 페르소나에 추가할 항목 (TBD):
+  #   preferred_categories, price_sensitivity, conversion_rate
+
+event_types: [impression, search, view, cart, purchase]   # (명세 + 팀: impression)
+
+transitions: null              # (TBD) impression → search → view → cart → purchase 전이 확률
+
+realtime:
+  enabled: false               # 폐루프 실시간 모드
+  events_per_second: null      # (TBD)

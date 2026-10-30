@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+*.egg-info/
+
+# 환경 변수 (.env.example만 커밋)
+.env
+
+# 데이터 · 모델 · 대용량 산출물 (AGENTS.md 9장)
+# 앞의 /는 저장소 루트만 가리킨다 (src/data/ 같은 코드 모듈은 제외되지 않게)
+/data/
+/models/
+*.parquet
+*.faiss
+*.index
+*.pt
+*.pth
+*.onnx
+*.ckpt
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS · 에디터
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,179 @@
+# AGENTS.md
+
+이 저장소에서 작업하는 모든 AI 코딩 에이전트(Claude Code, Codex, Cursor 등)와 팀원이 따르는 공통 규칙이다.
+규칙과 실제 코드가 충돌하면 작업을 멈추고 사람에게 확인한다.
+
+## 1. 프로젝트 개요
+
+캡스톤 39번 과제: **멀티모달 검색 및 Multi-Stage 추천 시스템**.
+
+- CLIP 기반 멀티모달 검색 (텍스트 / 이미지 / 하이브리드) + FAISS
+- 3-Stage 추천: Two-Tower 후보 생성 → DeepFM 랭킹 → Re-ranking(다양성, MAB, 신규 상품)
+- 세션 기반 실시간 추천 (GRU), Redis Feature Store
+- 고객 행동 시뮬레이터, A/B 테스트, Streamlit 대시보드, Continuous Training
+- 전체 시스템은 `docker-compose up` 한 번으로 로컬에서 실행된다
+
+데이터 결정 사항:
+
+- 상품 카탈로그: H&M Personalized Fashion Recommendations에서 5만 건 샘플링
+- 한국어화: 범주형 컬럼은 사전 매핑, `prod_name`·`detail_desc`만 LLM으로 1회 번역 후 결과 CSV 사용
+- 행동 로그: 시뮬레이터로 생성 (impression 이벤트 포함)
+
+## 2. 역할과 모듈 소유권
+
+| 역할 | 소유 모듈 |
+|---|---|
+| A 데이터·평가 | `src/simulator/`, `src/data/`, `src/evaluation/` |
+| B 검색·실험 | `src/search/`, `src/abtest/`, `dashboard/` |
+| C 추천 모델 | `src/recommendation/candidate/`, `src/recommendation/ranking/`, `src/recommendation/session/`, `src/features/`, `src/pipeline/retrain/` |
+| D 서빙·인프라 | `src/recommendation/reranking/`, `src/serving/`, `src/feature_store/`, `src/pipeline/monitor/`, `docker/`, `docker-compose*.yml` |
+
+- 다른 역할의 모듈을 수정해야 하면 **직접 고치지 말고** 변경 내용을 요약해서 사람에게 알린다.
+- 공용 파일(`src/contracts/`, `configs/`, `pyproject.toml`)은 4명 합의 후에만 바꾼다.
+
+## 3. 저장소 구조
+
+```
+.
+├── AGENTS.md / CLAUDE.md
+├── pyproject.toml / uv.lock
+├── docker-compose.yml          # Redis + API + 대시보드 (+ 시뮬레이터)
+├── docker-compose.gpu.yml      # GPU override (선택)
+├── configs/
+│   ├── config.yaml             # 하이퍼파라미터, 경로, 임계값
+│   └── simulator.yaml          # 페르소나 비율, 전이 확률, 규모
+├── src/
+│   ├── contracts/              # 인터페이스 계약 (pydantic 모델, Protocol)
+│   ├── common/                 # config 로더, 시드, 로깅, 지연시간 측정 유틸
+│   ├── data/                   # H&M 전처리, 번역 결과 로드, 분할, 네거티브 샘플링
+│   ├── simulator/
+│   ├── features/               # 오프라인·온라인 공통 피처 정의
+│   ├── search/
+│   ├── recommendation/
+│   │   ├── candidate/          # Two-Tower
+│   │   ├── ranking/            # DeepFM
+│   │   ├── reranking/          # 다양성, MAB, 신규 상품, cold start
+│   │   ├── session/            # GRU 세션 인코더
+│   │   └── pipeline.py         # API 없이 실행하는 오프라인 파이프라인 러너
+│   ├── feature_store/          # Redis 저장·조회
+│   ├── serving/                # FastAPI 앱
+│   ├── abtest/
+│   ├── evaluation/
+│   │   └── metrics.py          # 모든 지표의 유일한 구현 위치 (명세 지정 경로)
+│   └── pipeline/
+│       ├── monitor/            # CT 모니터링·트리거
+│       └── retrain/            # 재학습 job, 모델 버전 관리
+├── dashboard/                  # Streamlit 앱
+├── scripts/                    # 일회성 실행 스크립트 (데이터 생성, 학습, 인덱스 빌드)
+├── tests/
+├── docs/                       # 실험 리포트, decisions.md
+├── data/                       # git 제외
+└── models/                     # git 제외 (버전 디렉터리)
+```
+
+## 4. 개발 환경 (버전 고정)
+
+| 영역 | 패키지 | 버전 |
+|---|---|---|
+| 런타임 | Python | 3.12 |
+| 환경 관리 | uv | 0.12 |
+| 딥러닝 | torch | 2.14 (CPU 인덱스 기본) |
+| CLIP | transformers | 5.18 (한국어 CLIP 호환 문제 시 4.x로 고정) |
+| 벡터 검색 | faiss-cpu | 1.15 |
+| API | fastapi / uvicorn / pydantic / python-multipart | 0.142 / 0.54 / 2.13 / 0.0.32 |
+| 대시보드 | streamlit / plotly | 1.65 / 7.1 |
+| Feature Store | Redis 서버 / redis-py | `redis:8-alpine` / 8.1 |
+| 데이터 | pandas / pyarrow / numpy | 3.0 / 25 / 2.5 |
+| 검색 베이스라인 | bm25s / kiwipiepy | 0.3 / 0.24 |
+| 통계 | scipy / statsmodels | 1.18 / 0.15 |
+| 설정 | pydantic-settings / PyYAML | 2.15 / 6.0 |
+| 이미지 | pillow | 12.3 |
+| 테스트 | pytest / httpx | 9.1 / 0.28 |
+| 코드 품질 | ruff / mypy | 0.16 / 2.4 |
+
+명령어:
+
+```bash
+uv sync                      # 환경 구성 (uv.lock 기준)
+uv run pytest                # 테스트
+uv run ruff check . && uv run ruff format .
+uv run mypy src
+docker compose up            # 전체 시스템 실행
+docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용 시
+```
+
+- **패키지를 임의로 추가하거나 업그레이드하지 않는다.** 필요하면 이유와 함께 사람에게 제안한다.
+- `uv.lock`은 반드시 커밋한다.
+
+## 5. 코딩 규칙
+
+- **설정 분리**: 하이퍼파라미터, 파일 경로, 임계값, 모델 이름은 `configs/`에서만 읽는다. 코드에 하드코딩하지 않는다.
+- **시드**: `random_seed=42`. 시뮬레이터, 분할, 학습 모두 `src/common/seed.py`의 함수로 고정한다.
+- **타입 힌트**: 모든 public 함수에 작성한다. `mypy src`가 통과해야 한다.
+- **로깅**: `print` 대신 `logging`을 쓴다.
+- **디바이스**: 코드는 CPU에서 반드시 동작해야 한다. GPU는 `torch.cuda.is_available()`로 감지할 때만 쓴다.
+- **pandas 3.0**: Copy-on-Write 기본. 체인 할당(`df[a][b] = x`) 금지, `.loc` 사용. 문자열 dtype 변경에 주의한다.
+- **외부 클라우드 API 금지**: 런타임 코드에서 OpenAI·Claude·AWS·GCP 등 외부 API를 호출하지 않는다. 모델 가중치는 빌드 시점에 받아 볼륨으로 넣는다.
+- **전략 교체 가능 구조**: 추천 전략은 전략 패턴으로 구현하고 config로 전환한다.
+
+## 6. 인터페이스 계약
+
+모든 모듈 간 연결은 `src/contracts/`에 정의된 타입으로만 한다. 계약 변경은 영향받는 역할 전원의 확인이 필요하다.
+
+| 계약 | 제공 → 사용 |
+|---|---|
+| `Product`, `User`, `Event` 스키마 | A → 전원 |
+| 분할 결과 파일 (train/valid/test parquet) | A → B, C |
+| `metrics.py` 함수 시그니처 | A → B, C |
+| 시뮬레이터 폐루프 `respond(user_id, recommended_ids) -> list[Event]` | A → B, D |
+| `SearchEngine.search(text, image, k)` | B → D |
+| `CandidateGenerator.generate(user_id, n)` / `Ranker.score(user_id, product_ids)` / `SessionEncoder.encode(clicks)` | C → D |
+| 공통 피처 함수 (`src/features/`) | C → D |
+| `ReRanker.rerank(user_id, scored_items, n)` | D → 파이프라인 |
+| 오프라인 파이프라인 러너 `recommend(user_id, n)` | C·D → A |
+| 모델 버전 디렉터리 규약 `models/<model>/v<N>/` + `meta.json` | C ↔ D |
+
+### 데이터 스키마
+
+- **products**: `product_id`(str, `P` + 숫자), `name_ko`, `name_en`, `desc_ko`, `category_l1`, `category_l2`, `category_l3`, `color`, `price`(int), `image_path`, `registered_at`(datetime)
+- **users**: `user_id`(str, `U` + 숫자), `age_group`, `gender`, `signup_at`, `persona`
+- **events**: `event_id`, `user_id`, `session_id`, `event_type`(`impression` | `search` | `view` | `cart` | `purchase`), `product_id`(search면 null), `query`(search만), `position`(impression만), `timestamp`
+
+## 7. API 필수 응답 규격 (자동 채점 기준, 변경 금지)
+
+- `POST /api/search` → `search_type`("text" | "image" | "hybrid"), `results[]`(product_id, name, score, price), `latency_ms`(float), `total_count`(int)
+- `GET /api/recommend?user_id=&top_n=` → `user_id`, `recommendations[]`(product_id, score, reason, is_exploration), `pipeline_latency`(candidate_ms, ranking_ms, reranking_ms, total_ms), `session_context`(recent_clicks, session_interest)
+
+응답은 pydantic 모델로 정의하고 스키마 테스트를 유지한다.
+
+## 8. 평가 규칙
+
+- 지표는 **`src/evaluation/metrics.py`의 함수만** 사용한다. 다른 곳에서 지표를 재구현하지 않는다.
+- 데이터 분할은 시간 기반 8:1:1. **test 기간의 데이터를 학습·피처·튜닝에 쓰지 않는다** (leakage 금지). 튜닝은 valid로만 한다.
+- 네거티브: Two-Tower는 랜덤 1:4, Ranking은 impression 후 비클릭.
+- 응답 시간은 warm-up 10회 후 100회 호출의 p95로 측정한다 (`src/common/latency.py`).
+- 지표가 비정상적으로 높으면 leakage부터 의심하고 사람에게 보고한다.
+
+| 목표 | 값 |
+|---|---|
+| 검색 MRR / NDCG@10 | ≥ 0.55 / ≥ 0.50 |
+| Recall@300 (Two-Tower) | ≥ 0.30 |
+| Ranking AUC | ≥ 0.70 |
+| HitRate@50 / NDCG@50 / Coverage | ≥ 0.20 / ≥ 0.08 / ≥ 0.20 |
+| 검색·추천 API p95 | ≤ 200ms |
+| 후보 추출 / 피처 조회 | ≤ 100ms / ≤ 10ms |
+
+## 9. Git 규칙
+
+- `main`에 직접 push하지 않는다. 브랜치는 `<역할>/<주제>` (예: `a/simulator-impression`).
+- 커밋 메시지는 Conventional Commits (`feat:`, `fix:`, `refactor:`, `test:`, `docs:`).
+- PR 전에 `ruff`, `mypy`, `pytest`를 모두 통과시킨다. 교차 검증 짝(A↔C, B↔D)이 리뷰한다.
+- `data/`, `models/`, H&M 원본 이미지, 대용량 파일은 커밋하지 않는다.
+
+## 10. 에이전트 작업 원칙
+
+1. 작업 전에 해당 모듈의 소유자와 관련 계약(`src/contracts/`)을 확인한다.
+2. 명세가 모호하면 추측으로 구현하지 말고 질문한다. 결정한 내용은 `docs/decisions.md`에 기록한다.
+3. 작업을 마치기 전에 `ruff`, `mypy`, `pytest`를 실행하고 결과를 보고한다.
+4. 테스트를 통과시키려고 테스트를 약화하거나 지표 계산을 바꾸지 않는다.
+5. 변경 범위는 요청받은 작업으로 한정한다. 관련 없는 리팩터링을 하지 않는다.
