@@ -1,0 +1,54 @@
+# Docker 이미지 빌드 검사. Docker 관련 파일이나 의존성이 바뀔 때만 돈다 (필수 검사 아님).
+name: Docker
+
+on:
+  pull_request:
+    paths:
+      - docker/**
+      - docker-compose*.yml
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+      - .github/workflows/docker.yml
+  push:
+    branches: [main]
+    paths:
+      - docker/**
+      - docker-compose*.yml
+      - .dockerignore
+      - pyproject.toml
+      - uv.lock
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  compose-up:
+    runs-on: ubuntu-latest   # amd64. arm64는 Apple Silicon 로컬 빌드로 확인
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: compose 설정 검증
+        run: docker compose config --quiet
+
+      - name: 이미지 빌드
+        run: docker compose build
+
+      - name: 전체 기동 후 헬스체크
+        run: |
+          docker compose up -d --wait --wait-timeout 120
+          curl -fsS http://localhost:8000/health
+          curl -fsS http://localhost:8501/_stcore/health
+
+      - name: 실패 시 로그
+        if: failure()
+        run: docker compose logs
+
+      - name: 정리
+        if: always()
+        run: docker compose down -v

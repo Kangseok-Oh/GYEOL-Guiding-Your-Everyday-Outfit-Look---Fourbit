@@ -1,0 +1,26 @@
+# 이미지에는 코드와 설정만 넣는다. 데이터·모델은 볼륨으로 마운트한다.
+.git
+.github
+.venv
+**/__pycache__
+**/*.py[cod]
+.mypy_cache
+.ruff_cache
+.pytest_cache
+.env
+data/
+models/
+docs/
+tests/
+scripts/
+*.parquet
+*.faiss
+*.index
+*.pt
+*.pth
+*.onnx
+*.ckpt
+.DS_Store
+.idea
+.vscode
+.claude
