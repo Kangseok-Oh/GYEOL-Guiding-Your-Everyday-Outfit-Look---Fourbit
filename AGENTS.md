@@ -165,10 +165,21 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 
 ## 9. Git 규칙
 
-- `main`에 직접 push하지 않는다. 브랜치는 `<역할>/<주제>`, 주제는 영어 kebab-case (예: `a/simulator-impression`, `d/recommend-api-stub`).
-- PR 전에 `ruff`, `mypy`, `pytest`를 모두 통과시킨다. 교차 검증 짝(A↔C, B↔D)이 리뷰한다. 단, 뼈대 작업(저장소 규칙, CI, 공통 기반)은 CI 통과 후 리뷰 없이 머지한다.
-- 머지는 squash merge만 쓴다. `main`에는 PR 제목이 그대로 커밋 메시지로 남는다.
+- 브랜치는 `<역할>/<주제>`, 주제는 영어 kebab-case (예: `a/simulator-impression`, `d/recommend-api-stub`).
+- PR 전에 `ruff`, `mypy`, `pytest`를 모두 통과시킨다.
+- 머지는 squash merge만 쓴다 (저장소 설정으로 강제). `main`에는 PR 제목이 그대로 커밋 메시지로 남는다.
 - `data/`, `models/`, H&M 원본 이미지, 대용량 파일은 커밋하지 않는다.
+
+### `main` 보호 규칙
+
+저장소 플랜 제약으로 GitHub 브랜치 보호를 걸 수 없어 **규칙으로 보호한다.** 시스템이 막아 주지 않으므로 모두가 직접 지킨다.
+
+1. `main`에 직접 push하지 않는다. force push와 브랜치 삭제도 금지한다. 모든 변경은 PR로 들어간다.
+2. CI의 `check`와 `pr-title`이 모두 통과하기 전에는 머지하지 않는다.
+3. 교차 검증 짝(A↔C, B↔D)의 승인을 받은 뒤 머지한다. **저장소 관리자도 예외가 아니다.**
+4. 예외: 뼈대 작업 기간에는 뼈대 작업(저장소 규칙, CI, 공통 기반) PR을 CI 통과 후 리뷰 없이 머지할 수 있다. 뼈대 작업 기간은 저장소 관리자(D)가 종료를 공지하면 끝나고, 이후에는 3번이 예외 없이 적용된다.
+5. AI 에이전트는 사람의 명시적 지시 없이 PR을 머지하거나 `main`에 push하지 않는다.
+6. 규칙을 어긴 커밋이 `main`에 들어가면 숨기지 말고 팀에 알린 뒤 revert PR로 되돌린다.
 
 ### 커밋 메시지 · PR 제목 형식
 
