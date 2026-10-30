@@ -1,0 +1,46 @@
+# PR 전 필수 검사 (AGENTS.md 9장): lock 일치, ruff, mypy, pytest
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONHASHSEED: "42"   # configs/config.yaml의 seed와 같은 값 (decisions.md 7)
+    steps:
+      - uses: actions/checkout@v7
+
+      # version을 지정하지 않으면 pyproject.toml의 required-version(0.12)을 따른다
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      - name: uv.lock이 pyproject.toml과 일치하는지 확인
+        run: uv lock --check
+
+      - name: 의존성 설치 (uv.lock 그대로)
+        run: uv sync --frozen
+
+      - name: ruff lint
+        run: uv run ruff check .
+
+      - name: ruff format
+        run: uv run ruff format --check .
+
+      - name: mypy
+        run: uv run mypy src
+
+      - name: pytest
+        run: uv run pytest
