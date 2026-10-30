@@ -1,20 +1,35 @@
-# PR 전 필수 검사 (AGENTS.md 9장): lock 일치, ruff, mypy, pytest
+# PR 전 필수 검사 (AGENTS.md 9장): PR 제목 형식, lock 일치, ruff, mypy, pytest
 name: CI
 
 on:
   pull_request:
+    types: [opened, edited, synchronize, reopened]   # edited: 제목 수정 시 재검사
   push:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # 제목 수정(edited) 실행이 진행 중인 코드 검사를 취소하지 않도록 이벤트 종류별로 나눈다
+  group: ci-${{ github.ref }}-${{ github.event.action }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: PR 제목 형식 검사
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}   # 스크립트에 직접 넣지 않고 env로 전달
+        run: python3 .github/scripts/check_message.py
+
   check:
+    # 제목만 수정한 경우에는 무거운 검사를 다시 돌리지 않는다
+    if: github.event.action != 'edited'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:

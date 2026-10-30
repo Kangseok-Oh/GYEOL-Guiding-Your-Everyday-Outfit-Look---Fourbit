@@ -1,3 +1,6 @@
+<!-- PR 제목 형식: <type>(<scope>): <요약>  예) feat(serving): 추천 API stub 추가
+     squash merge 시 PR 제목이 main 커밋 메시지가 된다. 규칙은 AGENTS.md 9장 -->
+
 ## 요약
 
 <!-- 무엇을, 왜 바꿨는지 1~3줄 -->
