@@ -172,7 +172,7 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 
 ### 커밋 메시지 · PR 제목 형식
 
-커밋 메시지와 PR 제목은 같은 형식을 쓴다. PR 제목은 CI(`pr-title` job)가 검사한다.
+커밋 메시지와 PR 제목은 같은 형식을 쓴다. PR 제목은 CI(`PR Title` 워크플로의 `pr-title` job)가 검사한다.
 
 ```
 <type>(<scope>): <요약>
