@@ -6,7 +6,7 @@ import pytest
 
 from src.common.config import get_config, get_path, get_simulator_config, load_yaml
 from src.common.latency import measure_latency
-from src.common.seed import derive_seed, make_rng, set_seed
+from src.common.seed import derive_seed, get_seed, make_rng, set_seed
 
 
 def test_set_seed_is_reproducible() -> None:
@@ -31,6 +31,38 @@ def test_main_config_loads_with_spec_values() -> None:
     assert cfg["latency"]["measured_calls"] == 100
     split = cfg["data"]["split"]
     assert split["train"] + split["valid"] + split["test"] == pytest.approx(1.0)
+
+
+def test_get_config_returns_independent_copy() -> None:
+    cfg = get_config()
+    cfg["recommendation"]["candidate_n"] = -1
+    assert get_config()["recommendation"]["candidate_n"] >= 300
+
+
+def test_seed_defaults_come_from_config() -> None:
+    assert get_seed() == get_config()["seed"]
+    assert derive_seed("simulator") == derive_seed("simulator", get_config()["seed"])
+
+
+def test_set_seed_warns_when_hash_seed_differs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.delenv("PYTHONHASHSEED", raising=False)
+    set_seed(42)
+    assert "PYTHONHASHSEED" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setenv("PYTHONHASHSEED", "42")
+    set_seed(42)
+    assert "PYTHONHASHSEED" not in caplog.text
+
+
+def test_scale_is_defined_only_in_simulator_config() -> None:
+    assert "n_users" not in get_config()["data"]
+    assert "n_events" not in get_config()["data"]
+    scale = get_simulator_config()["scale"]
+    assert scale["n_users"] >= 10000
+    assert scale["n_events"] >= 1000000
 
 
 def test_simulator_config_has_six_personas_summing_to_one() -> None:

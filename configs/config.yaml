@@ -15,8 +15,7 @@ paths:
 
 data:
   n_products: 50000            # (명세)
-  n_users: 10000               # (명세)
-  n_events: 1000000            # (명세)
+  # n_users·n_events는 configs/simulator.yaml의 scale에만 둔다 (두 곳에 두면 값이 어긋난다)
   split:                       # (명세) 시간 기반 8:1:1
     train: 0.8
     valid: 0.1

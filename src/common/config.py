@@ -1,5 +1,10 @@
-"""설정 로더. 하이퍼파라미터·경로·임계값은 configs/ 에서만 읽는다 (AGENTS.md 5장)."""
+"""설정 로더. 하이퍼파라미터·경로·임계값은 configs/ 에서만 읽는다 (AGENTS.md 5장).
 
+get_config()·get_simulator_config()는 호출할 때마다 독립된 복사본을 돌려준다.
+반환값을 수정해도 다른 모듈이 읽는 설정에는 영향이 없다.
+"""
+
+import copy
 import os
 from functools import cache
 from pathlib import Path
@@ -21,26 +26,30 @@ def load_yaml(path: str | Path) -> dict[str, Any]:
     return data
 
 
-@cache
 def get_config(path: str | None = None) -> dict[str, Any]:
     """메인 설정을 읽는다. 경로 우선순위: 인자 > GYEOL_CONFIG_PATH > 기본값."""
     resolved = path or os.environ.get("GYEOL_CONFIG_PATH") or DEFAULT_CONFIG_PATH
-    return load_yaml(_resolve(resolved))
+    return copy.deepcopy(_load_cached(_resolve(resolved)))
 
 
-@cache
 def get_simulator_config(path: str | None = None) -> dict[str, Any]:
     """시뮬레이터 설정을 읽는다. 경로 우선순위: 인자 > GYEOL_SIMULATOR_CONFIG_PATH > 기본값."""
     resolved = (
         path or os.environ.get("GYEOL_SIMULATOR_CONFIG_PATH") or DEFAULT_SIMULATOR_CONFIG_PATH
     )
-    return load_yaml(_resolve(resolved))
+    return copy.deepcopy(_load_cached(_resolve(resolved)))
 
 
 def get_path(key: str, config: dict[str, Any] | None = None) -> Path:
     """config.yaml의 paths.<key>를 프로젝트 루트 기준 절대 경로로 돌려준다."""
     cfg = config if config is not None else get_config()
     return _resolve(cfg["paths"][key])
+
+
+@cache
+def _load_cached(path: Path) -> dict[str, Any]:
+    # 캐시 원본은 밖으로 내보내지 않는다. 공개 함수가 deepcopy해서 돌려준다.
+    return load_yaml(path)
 
 
 def _resolve(path: str | Path) -> Path:
