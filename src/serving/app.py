@@ -1,17 +1,37 @@
-"""FastAPI 앱 골격. 검색·추천 엔드포인트는 인터페이스 계약 확정 후 추가한다.
+"""FastAPI 앱. 응답 형식은 src/contracts/api.py (명세 필수 필드, 변경 금지).
 
+구성 요소는 src/serving/container.py에서 조립한다. 지금은 B·C 모델 대신 stub을 쓴다.
 실행: uv run --env-file .env uvicorn src.serving.app:app --reload
 """
 
+import base64
+import binascii
+import io
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Annotated, Literal
 
 import redis.asyncio as redis
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Query, Request
+from PIL import Image, UnidentifiedImageError
 
+from src.common.config import get_config
 from src.common.log import setup_logging
 from src.common.settings import get_settings
+from src.contracts.api import (
+    EventIngestRequest,
+    EventIngestResponse,
+    PipelineLatency,
+    RecommendationItem,
+    RecommendResponse,
+    SearchRequest,
+    SearchResponse,
+    SearchResultItem,
+    SessionContext,
+)
+from src.serving.container import Services, build_services
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +41,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
     app.state.redis = redis.Redis(host=settings.redis_host, port=settings.redis_port)
-    # TODO(D): 모델·인덱스 로딩 (계약 확정 후)
+    app.state.services = build_services(get_config())
     logger.info("API 서버 시작 (redis=%s:%s)", settings.redis_host, settings.redis_port)
     yield
     await app.state.redis.aclose()
@@ -30,12 +50,85 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="GYEOL API", lifespan=lifespan)
 
 
+def _services(request: Request) -> Services:
+    services: Services = request.app.state.services
+    return services
+
+
 @app.get("/health")
-async def health() -> dict[str, str]:
+async def health(request: Request) -> dict[str, str]:
     """컨테이너 헬스체크. Redis 연결까지 확인한다."""
     try:
-        await app.state.redis.ping()
+        await request.app.state.redis.ping()
         redis_status = "ok"
     except redis.RedisError:
         redis_status = "unavailable"
     return {"status": "ok", "redis": redis_status}
+
+
+def _decode_image(data: str) -> Image.Image:
+    try:
+        image = Image.open(io.BytesIO(base64.b64decode(data, validate=True)))
+        image.load()
+    except (binascii.Error, UnidentifiedImageError, OSError) as e:
+        raise HTTPException(status_code=422, detail="image_base64를 이미지로 읽을 수 없다.") from e
+    return image.convert("RGB")
+
+
+@app.post("/api/search")
+def search(body: SearchRequest, request: Request) -> SearchResponse:
+    start = time.perf_counter()
+    services = _services(request)
+    image = _decode_image(body.image_base64) if body.image_base64 is not None else None
+    search_type: Literal["text", "image", "hybrid"] = (
+        "hybrid" if body.query_text and image else "image" if image else "text"
+    )
+    hits = services.search_engine.search(body.query_text, image, body.top_k)
+    results = []
+    for hit in hits:
+        product = services.catalog.get(hit.product_id)
+        results.append(
+            SearchResultItem(
+                product_id=hit.product_id, name=product.name_ko, score=hit.score,
+                price=product.price,
+            )
+        )  # fmt: skip
+    return SearchResponse(
+        search_type=search_type,
+        results=results,
+        latency_ms=(time.perf_counter() - start) * 1000.0,
+        total_count=len(results),
+    )
+
+
+@app.get("/api/recommend")
+def recommend(
+    request: Request,
+    user_id: Annotated[str, Query(pattern=r"^U\d+$")],
+    top_n: Annotated[int, Query(ge=1, le=100)] = 10,
+) -> RecommendResponse:
+    result = _services(request).recommender.recommend(user_id, top_n)
+    return RecommendResponse(
+        user_id=user_id,
+        recommendations=[
+            RecommendationItem(
+                product_id=item.product_id,
+                score=item.score,
+                reason=item.reason,
+                is_exploration=item.is_exploration,
+            )
+            for item in result.items
+        ],  # fmt: skip
+        pipeline_latency=PipelineLatency(**result.latency.model_dump()),
+        session_context=SessionContext(
+            recent_clicks=result.session.recent_clicks,
+            session_interest=result.session_interest,
+        ),
+    )
+
+
+@app.post("/api/events")
+def ingest_events(body: EventIngestRequest, request: Request) -> EventIngestResponse:
+    # TODO(D): MAB 보상 반영 (FeedbackSink.observe)
+    _services(request).feature_store.ingest(body.events)
+    return EventIngestResponse(accepted=len(body.events))
