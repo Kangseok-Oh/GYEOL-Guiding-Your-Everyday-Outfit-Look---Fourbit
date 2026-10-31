@@ -104,3 +104,8 @@ def test_merged_and_draft() -> None:
 def test_users_file_parses() -> None:
     users = dn.load_users()
     assert all(v.isdigit() for v in users.values())
+
+
+def test_users_from_repository_variable(monkeypatch: Any) -> None:
+    monkeypatch.setenv("DISCORD_USER_IDS", '{"davychung": "111", "sowon1110": ""}')
+    assert dn.load_users() == {"davychung": "111"}

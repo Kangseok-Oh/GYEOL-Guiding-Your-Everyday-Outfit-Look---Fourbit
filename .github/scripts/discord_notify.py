@@ -4,7 +4,8 @@
 - 리뷰 제출(승인·수정 요청·댓글), PR 댓글 → PR 작성자를 멘션
 - PR 열림, 머지 → 멘션 없이 알림
 
-GitHub 아이디 → 디스코드 ID 매핑은 .github/discord-users.json.
+GitHub 아이디 → 디스코드 ID 매핑은 저장소 변수 DISCORD_USER_IDS (JSON, PR 없이 설정에서 수정).
+없으면 .github/discord-users.json을 쓴다.
 웹훅 URL은 저장소 Secret DISCORD_WEBHOOK_URL. 없으면 아무것도 보내지 않고 끝낸다.
 표준 라이브러리만 사용한다 (CI에서 uv 설치 없이 실행).
 """
@@ -23,8 +24,10 @@ DEADLINE_RE = re.compile(r"기한\s*(\d{4}-\d{2}-\d{2})")
 
 
 def load_users(path: Path = USERS_FILE) -> dict[str, str]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return {k: v for k, v in data.items() if not k.startswith("_") and v}
+    """저장소 변수 DISCORD_USER_IDS(JSON)가 있으면 그것을, 없으면 파일을 쓴다."""
+    raw = os.environ.get("DISCORD_USER_IDS", "").strip()
+    data = json.loads(raw) if raw else json.loads(path.read_text(encoding="utf-8"))
+    return {k: str(v) for k, v in data.items() if not k.startswith("_") and v}
 
 
 def _who(login: str, users: dict[str, str], mentions: list[str]) -> str:

@@ -1,4 +1,4 @@
-# PR 리뷰 요청·리뷰·댓글·머지를 디스코드로 알린다 (멘션: .github/discord-users.json).
+# PR 리뷰 요청·리뷰·댓글·머지를 디스코드로 알린다 (멘션: 저장소 변수 DISCORD_USER_IDS).
 # 저장소 Secret DISCORD_WEBHOOK_URL이 없으면 아무것도 보내지 않는다. 필수 검사 아님.
 name: Discord Notify
 
@@ -24,4 +24,5 @@ jobs:
       - name: 디스코드 알림
         env:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          DISCORD_USER_IDS: ${{ vars.DISCORD_USER_IDS }}   # GitHub 아이디 → 디스코드 ID (JSON)
         run: python3 .github/scripts/discord_notify.py
