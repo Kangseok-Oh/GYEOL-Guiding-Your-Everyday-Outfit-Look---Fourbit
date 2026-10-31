@@ -42,10 +42,28 @@ uv --version                 # 0.12.x 확인
 
 ```bash
 uv sync                      # 환경 구성
-cp .env.example .env
+cp .env.example .env         # 실행 환경 값 (포트, Redis, PYTHONHASHSEED)
 uv run pytest                # 테스트
-docker compose up            # 전체 시스템 실행 (TODO)
 ```
+
+### 로컬 실행
+
+`.env`의 값을 프로세스 시작 전에 적용하려면 `--env-file`을 붙인다. `PYTHONHASHSEED`는 이렇게 해야만 효과가 있다.
+
+```bash
+uv run --env-file .env uvicorn src.serving.app:app --reload     # API  http://localhost:8000/health
+uv run --env-file .env streamlit run dashboard/app.py           # 대시보드 http://localhost:8501
+```
+
+### Docker로 전체 실행
+
+```bash
+docker compose up --build    # Redis + API(:8000) + 대시보드(:8501)
+```
+
+- `data/`, `models/`, `configs/`는 이미지에 넣지 않고 읽기 전용 볼륨으로 마운트한다.
+- `.env`가 없으면 기본값으로 실행된다. compose 안에서 `REDIS_HOST`는 항상 `redis`다.
+- 이미지는 `docker/Dockerfile` 하나에서 `api`, `dashboard` target으로 나뉜다.
 
 ## 저장소 구조
 

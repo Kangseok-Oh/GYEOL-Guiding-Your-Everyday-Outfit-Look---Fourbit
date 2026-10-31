@@ -1,0 +1,60 @@
+# 전체 시스템: docker compose up
+# 실행 환경 값은 .env에서 읽는다 (없으면 기본값). cp .env.example .env
+# 시뮬레이터 서비스는 src/simulator/ 실시간 모드가 준비되면 추가한다.
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    REDIS_HOST: redis
+    REDIS_PORT: "6379"
+  volumes:
+    - ./configs:/app/configs:ro
+    - ./data:/app/data:ro
+    - ./models:/app/models:ro
+  restart: unless-stopped
+
+services:
+  redis:
+    image: redis:8-alpine
+    # 명세 권장: maxmemory + allkeys-lru (configs/config.yaml feature_store)
+    command: ["redis-server", "--maxmemory", "${REDIS_MAXMEMORY:-512mb}", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    mem_limit: 1g
+    restart: unless-stopped
+
+  api:
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: api
+    ports:
+      - "${API_PORT:-8000}:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    mem_limit: 4g
+
+  dashboard:
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: dashboard
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 2g
