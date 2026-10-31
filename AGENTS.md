@@ -187,9 +187,17 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 
 1. `main`에 직접 push하지 않는다. force push와 브랜치 삭제도 금지한다. 모든 변경은 PR로 들어간다.
 2. CI의 `check`와 `pr-title`이 모두 통과하기 전에는 머지하지 않는다.
-3. 승인은 **경계에 걸린 PR**에만 필요하다 (아래 표). 자기 모듈 안에서만 바뀌는 PR은 CI 통과 후 작성자가 바로 머지한다.
-4. AI 에이전트는 사람의 명시적 지시 없이 PR을 머지하거나 `main`에 push하지 않는다.
-5. 규칙을 어긴 커밋이 `main`에 들어가면 숨기지 말고 팀에 알린 뒤 revert PR로 되돌린다.
+3. **머지 직전 최신화 확인**: PR 브랜치가 최신 `main`을 포함하지 않으면(다른 PR이 그사이 머지됨), PR 브랜치에 `main`을 병합하고 CI가 다시 통과한 뒤 머지한다. 글자 충돌이 없어도 합치면 깨지는 경우(이름 변경, 계약 변경 등)를 막기 위해서다. 브랜치 갱신은 merge로 하고 rebase + force push는 하지 않는다 (1번).
+4. 승인은 **경계에 걸린 PR**에만 필요하다 (아래 표). 자기 모듈 안에서만 바뀌는 PR은 CI 통과 후 작성자가 바로 머지한다.
+5. AI 에이전트는 사람의 명시적 지시 없이 PR을 머지하거나 `main`에 push하지 않는다.
+6. 규칙을 어긴 커밋이 `main`에 들어가면 숨기지 말고 팀에 알린 뒤 revert PR로 되돌린다.
+
+```bash
+# 3번 확인: 출력이 "최신"이면 바로 머지, 아니면 갱신 후 CI 재통과를 기다린다
+git fetch origin
+git merge-base --is-ancestor origin/main origin/<PR 브랜치> && echo 최신 || gh pr update-branch <PR 번호>
+gh pr checks <PR 번호> --watch
+```
 
 | PR이 바꾸는 것 | 머지 전 승인 |
 |---|---|
