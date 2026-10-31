@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      PYTHONHASHSEED: "42"   # configs/config.yaml의 seed와 같은 값 (decisions.md 7)
+      PYTHONHASHSEED: "42"   # configs/config.yaml의 seed와 같은 값 (decisions.md "시드·PYTHONHASHSEED")
       REDIS_HOST: localhost  # Redis FeatureStore 테스트용 (아래 services)
     services:
       redis:
