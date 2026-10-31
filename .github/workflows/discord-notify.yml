@@ -1,0 +1,27 @@
+# PR 리뷰 요청·리뷰·댓글·머지를 디스코드로 알린다 (멘션: .github/discord-users.json).
+# 저장소 Secret DISCORD_WEBHOOK_URL이 없으면 아무것도 보내지 않는다. 필수 검사 아님.
+name: Discord Notify
+
+on:
+  pull_request:
+    types: [opened, review_requested, closed]
+  pull_request_review:
+    types: [submitted]
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+      - name: 디스코드 알림
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+        run: python3 .github/scripts/discord_notify.py
