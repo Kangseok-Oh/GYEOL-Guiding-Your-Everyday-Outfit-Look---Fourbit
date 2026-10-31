@@ -128,18 +128,20 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 4. v0 초안과 다르게 **먼저 구현한 코드가 있으면 그 구현의 형식을 우선**하고, 계약을 그 형식에 맞춰 수정한다.
 5. 데이터 스키마(`schemas.py`)는 데이터 생성 후 바꾸면 재생성·재학습이 필요하므로, 변경 전에 A와 영향 범위를 먼저 확인한다.
 
-| 계약 | 제공 → 사용 |
+| 계약 (`src/contracts/` 파일) | 제공 → 사용 |
 |---|---|
-| `Product`, `User`, `Event` 스키마 | A → 전원 |
-| 분할 결과 파일 (train/valid/test parquet) | A → B, C |
-| `metrics.py` 함수 시그니처 | A → B, C |
-| 시뮬레이터 폐루프 `respond(user_id, recommended_ids) -> list[Event]` | A → B, D |
-| `SearchEngine.search(text, image, k)` | B → D |
-| `CandidateGenerator.generate(user_id, n)` / `Ranker.score(user_id, product_ids)` / `SessionEncoder.encode(clicks)` | C → D |
-| 공통 피처 함수 (`src/features/`) | C → D |
-| `ReRanker.rerank(user_id, scored_items, n)` | D → 파이프라인 |
-| 오프라인 파이프라인 러너 `recommend(user_id, n)` | C·D → A |
-| 모델 버전 디렉터리 규약 `models/<model>/v<N>/` + `meta.json` | C ↔ D |
+| `Product`, `User`, `Event` 스키마, 분할·네거티브 샘플 파일 (`schemas.py`) | A → 전원 |
+| 지표 함수 시그니처 (`metrics.py`, 구현은 `src/evaluation/metrics.py`) | A → B, C |
+| 시뮬레이터 폐루프 `UserSimulator.respond(user_id, recommended_ids, now) -> list[Event]` (`simulator.py`) | A → B, D |
+| `SearchEngine.search(text, image, k)` (`search.py`) | B → D |
+| `CandidateGenerator.generate(user_id, n, session)` / `Ranker.score(user_id, product_ids, context)` / `SessionEncoder.encode(clicks)` (`recommendation.py`) | C → D |
+| 공통 피처 `FeatureUpdater.apply(state, event)` (`features.py`, 구현은 `src/features/`) | C → D |
+| `FeatureStore.get(user_id)` / `ingest(events)` (`features.py`) | D → 파이프라인 |
+| `ReRanker.rerank(user_id, scored_items, n)` (`recommendation.py`) | D → 파이프라인 |
+| 추천 전략·오프라인 러너 `Recommender.recommend(user_id, n, as_of)` (`pipeline.py`) | C·D → A, B |
+| MAB 피드백 `FeedbackSink.observe(events)` (`pipeline.py`) | D ← A/B 러너, API |
+| API 요청·응답 (`api.py`) | D → 전원 |
+| 모델 버전 `models/<model>/v<N>/` + `meta.json` + `CURRENT`, 재학습 요청 (`model_registry.py`) | C ↔ D |
 
 ### 데이터 스키마
 

@@ -9,4 +9,8 @@ v0 초안: D가 작성해 리뷰 없이 먼저 머지했다. 이미 다르게 �
 - recommendation: CandidateGenerator, Ranker, SessionEncoder (C → D), ReRanker (D)
 - api: API 요청·응답 (D → 전원)
 - metrics: 지표 함수 시그니처 (A → B, C)
+- pipeline: Recommender(추천 전략·오프라인 러너), FeedbackSink(MAB 보상) (C·D → A, D → B)
+- simulator: UserSimulator 폐루프 (A → B, D)
+- features: OnlineUserFeatures, FeatureUpdater (C), FeatureStore (D)
+- model_registry: 모델 버전 디렉터리·meta.json·재학습 요청 (C ↔ D)
 """
