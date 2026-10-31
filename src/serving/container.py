@@ -1,10 +1,13 @@
 """서빙 구성 요소 조립. 실제 모델이 준비되면 이 파일에서 stub을 교체한다.
 
 교체 예: StubSearchEngine → B의 CLIP 검색, StubCandidateGenerator → C의 Two-Tower,
-InMemoryFeatureStore → Redis FeatureStore.
+StubPopularRecommender → C의 인기도 베이스라인, InMemoryFeatureStore → Redis FeatureStore.
+
+추천 전략은 이름으로 고른다 (전략 패턴). API는 config의 recommendation.strategy를 쓰고,
+A/B 테스트·오프라인 평가는 services.get_recommender("<이름>")으로 원하는 전략을 쓴다.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -20,9 +23,11 @@ from src.serving.recommender import StagedRecommender
 from src.serving.stubs import (
     StubCandidateGenerator,
     StubFeatureUpdater,
+    StubPopularRecommender,
     StubRanker,
     StubSearchEngine,
     StubSessionEncoder,
+    StubTwoTowerOnlyRecommender,
 )
 
 KST = ZoneInfo("Asia/Seoul")
@@ -37,25 +42,48 @@ class Services:
     catalog: Catalog
     search_engine: SearchEngine
     feature_store: FeatureStore
-    recommender: Recommender
+    recommenders: Mapping[str, Recommender]
+    default_strategy: str
+
+    @property
+    def recommender(self) -> Recommender:
+        """config의 recommendation.strategy로 지정된 전략 (API가 쓴다)."""
+        return self.get_recommender(self.default_strategy)
+
+    def get_recommender(self, name: str) -> Recommender:
+        try:
+            return self.recommenders[name]
+        except KeyError:
+            known = ", ".join(sorted(self.recommenders))
+            raise ValueError(f"알 수 없는 추천 전략 {name!r}. 가능한 값: {known}") from None
 
 
 def build_services(config: dict[str, Any], clock: Callable[[], datetime] = now_kst) -> Services:
     catalog = load_catalog(config)
     store = InMemoryFeatureStore(StubFeatureUpdater())
-    recommender = StagedRecommender(
-        catalog=catalog,
-        feature_store=store,
-        generator=StubCandidateGenerator(catalog),
-        ranker=StubRanker(),
-        reranker=SimpleReRanker.from_config(config, clock),
-        session_encoder=StubSessionEncoder(catalog),
-        candidate_n=int(config["recommendation"]["candidate_n"]),
-        clock=clock,
-    )
-    return Services(
+    generator = StubCandidateGenerator(catalog)
+    candidate_n = int(config["recommendation"]["candidate_n"])
+
+    strategies: list[Recommender] = [
+        StagedRecommender(
+            catalog=catalog,
+            feature_store=store,
+            generator=generator,
+            ranker=StubRanker(),
+            reranker=SimpleReRanker.from_config(config, clock),
+            session_encoder=StubSessionEncoder(catalog),
+            candidate_n=candidate_n,
+            clock=clock,
+        ),
+        StubPopularRecommender(catalog, store),
+        StubTwoTowerOnlyRecommender(generator, store, candidate_n),
+    ]
+    services = Services(
         catalog=catalog,
         search_engine=StubSearchEngine(catalog),
         feature_store=store,
-        recommender=recommender,
+        recommenders={s.name: s for s in strategies},
+        default_strategy=str(config["recommendation"]["strategy"]),
     )
+    services.get_recommender(services.default_strategy)  # 설정된 전략 이름이 틀리면 시작 시 실패
+    return services

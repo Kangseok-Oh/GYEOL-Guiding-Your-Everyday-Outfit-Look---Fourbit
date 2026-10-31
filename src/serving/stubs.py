@@ -5,15 +5,30 @@
 """
 
 import hashlib
+import time
 from collections import Counter
 from collections.abc import Sequence
+from datetime import datetime
 
 import numpy as np
 from numpy.typing import NDArray
 from PIL import Image
 
-from src.contracts.features import OnlineUserFeatures
-from src.contracts.recommendation import Candidate, RankingContext, SessionState
+from src.contracts.features import FeatureStore, OnlineUserFeatures
+from src.contracts.pipeline import (
+    STRATEGY_POPULAR,
+    STRATEGY_TWO_TOWER_ONLY,
+    RecommendationResult,
+    StageLatency,
+)
+from src.contracts.recommendation import (
+    Candidate,
+    CandidateGenerator,
+    RankingContext,
+    Reason,
+    RecommendedItem,
+    SessionState,
+)
 from src.contracts.schemas import Event, EventType
 from src.contracts.search import SearchHit
 from src.serving.catalog import Catalog
@@ -113,3 +128,81 @@ class StubFeatureUpdater:
                 "updated_at": event.timestamp,
             }
         )
+
+
+class _BaselineStub:
+    """베이스라인 전략 자리표시 (C가 실제 구현으로 교체). 세션 정보는 응답에만 싣는다."""
+
+    name: str
+
+    def __init__(self, feature_store: FeatureStore) -> None:
+        self._store = feature_store
+
+    def _ranked(self, user_id: str) -> list[tuple[str, float]]:
+        raise NotImplementedError
+
+    def _reason(self) -> Reason:
+        raise NotImplementedError
+
+    def recommend(
+        self,
+        user_id: str,
+        n: int,
+        as_of: datetime | None = None,
+        with_trace: bool = False,
+    ) -> RecommendationResult:
+        start = time.perf_counter()
+        session = self._store.get(user_id).session_state()
+        top = self._ranked(user_id)[:n]
+        items = [
+            RecommendedItem(product_id=pid, score=s, reason=self._reason(), is_exploration=False)
+            for pid, s in top
+        ]
+        elapsed = (time.perf_counter() - start) * 1000.0
+        return RecommendationResult(
+            user_id=user_id,
+            strategy=self.name,
+            items=items,
+            session=session,
+            latency=StageLatency(candidate_ms=elapsed, total_ms=elapsed),
+        )
+
+
+class StubPopularRecommender(_BaselineStub):
+    """인기도 베이스라인 자리표시. 모든 사용자에게 같은 순서."""
+
+    name = STRATEGY_POPULAR
+
+    def __init__(self, catalog: Catalog, feature_store: FeatureStore) -> None:
+        super().__init__(feature_store)
+        ranked = [(p.product_id, _unit("popular", p.product_id)) for p in catalog.all()]
+        self._popular = sorted(ranked, key=lambda x: x[1], reverse=True)
+
+    def _ranked(self, user_id: str) -> list[tuple[str, float]]:
+        return self._popular
+
+    def _reason(self) -> Reason:
+        return Reason.POPULAR
+
+
+class StubTwoTowerOnlyRecommender(_BaselineStub):
+    """Two-Tower 단독 베이스라인 자리표시. 후보 생성 결과를 랭킹·재랭킹 없이 그대로 쓴다."""
+
+    name = STRATEGY_TWO_TOWER_ONLY
+
+    def __init__(
+        self, generator: CandidateGenerator, feature_store: FeatureStore, candidate_n: int
+    ) -> None:
+        super().__init__(feature_store)
+        self._generator = generator
+        self._candidate_n = candidate_n
+
+    def _ranked(self, user_id: str) -> list[tuple[str, float]]:
+        session = self._store.get(user_id).session_state()
+        return [
+            (c.product_id, c.score)
+            for c in self._generator.generate(user_id, self._candidate_n, session)
+        ]
+
+    def _reason(self) -> Reason:
+        return Reason.PERSONALIZED
