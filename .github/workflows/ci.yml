@@ -21,6 +21,13 @@ jobs:
     timeout-minutes: 20
     env:
       PYTHONHASHSEED: "42"   # configs/config.yaml의 seed와 같은 값 (decisions.md 7)
+      REDIS_HOST: localhost  # Redis FeatureStore 테스트용 (아래 services)
+    services:
+      redis:
+        image: redis:8-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 5
     steps:
       - uses: actions/checkout@v7
 

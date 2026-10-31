@@ -8,6 +8,7 @@ PYTHONHASHSEED처럼 프로세스 시작 전에 정해져야 하는 값은 여�
 """
 
 from functools import cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -23,6 +24,9 @@ class Settings(BaseSettings):
 
     redis_host: str = "localhost"
     redis_port: int = 6379
+    # redis: Redis 필수 (연결 안 되면 시작 실패) / memory: 프로세스 메모리 /
+    # auto: Redis에 연결되면 redis, 아니면 memory (로컬 개발·Redis 없는 CI용)
+    feature_store_backend: Literal["redis", "memory", "auto"] = "auto"
     api_host: str = "0.0.0.0"
     api_port: int = 8000
     dashboard_port: int = 8501

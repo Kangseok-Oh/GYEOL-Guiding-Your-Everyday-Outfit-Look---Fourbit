@@ -14,7 +14,7 @@ def test_health_reports_redis_unavailable(monkeypatch: pytest.MonkeyPatch) -> No
     finally:
         get_settings.cache_clear()
     assert resp.status_code == 200
-    assert resp.json() == {"status": "ok", "redis": "unavailable"}
+    assert resp.json() == {"status": "ok", "redis": "unavailable", "feature_store": "memory"}
 
 
 def test_settings_env_overrides_default(monkeypatch: pytest.MonkeyPatch) -> None:

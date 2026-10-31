@@ -8,13 +8,20 @@ from PIL import Image
 
 from src.common.config import get_config
 from src.common.latency import measure_latency
+from src.common.settings import get_settings
 from src.serving.app import app
 
 
 @pytest.fixture(scope="module")
 def client() -> Iterator[TestClient]:
-    with TestClient(app) as c:
-        yield c
+    # API 테스트는 실행마다 독립적이어야 하므로 메모리 FeatureStore로 고정한다
+    # (Redis 동작은 tests/test_redis_feature_store.py에서 검증)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("FEATURE_STORE_BACKEND", "memory")
+        get_settings.cache_clear()
+        with TestClient(app) as c:
+            yield c
+    get_settings.cache_clear()
 
 
 def _image_b64() -> str:

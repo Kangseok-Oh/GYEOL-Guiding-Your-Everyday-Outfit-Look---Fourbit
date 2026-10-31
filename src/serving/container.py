@@ -1,7 +1,7 @@
 """서빙 구성 요소 조립. 실제 모델이 준비되면 이 파일에서 stub을 교체한다.
 
 교체 예: StubSearchEngine → B의 CLIP 검색, StubCandidateGenerator → C의 Two-Tower,
-StubPopularRecommender → C의 인기도 베이스라인, InMemoryFeatureStore → Redis FeatureStore.
+StubPopularRecommender → C의 인기도 베이스라인, StubFeatureUpdater → C의 src/features/ 구현.
 
 추천 전략은 이름으로 고른다 (전략 패턴). API는 config의 recommendation.strategy를 쓰고,
 A/B 테스트·오프라인 평가는 services.get_recommender("<이름>")으로 원하는 전략을 쓴다.
@@ -58,9 +58,17 @@ class Services:
             raise ValueError(f"알 수 없는 추천 전략 {name!r}. 가능한 값: {known}") from None
 
 
-def build_services(config: dict[str, Any], clock: Callable[[], datetime] = now_kst) -> Services:
+def build_services(
+    config: dict[str, Any],
+    clock: Callable[[], datetime] = now_kst,
+    feature_store: FeatureStore | None = None,
+) -> Services:
+    """feature_store를 주지 않으면 메모리 FeatureStore를 쓴다.
+
+    API는 src/feature_store/factory.py의 build_feature_store로 골라서 넘긴다.
+    """
     catalog = load_catalog(config)
-    store = InMemoryFeatureStore(StubFeatureUpdater())
+    store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
     generator = StubCandidateGenerator(catalog)
     candidate_n = int(config["recommendation"]["candidate_n"])
 
