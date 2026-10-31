@@ -120,7 +120,7 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 
 모든 모듈 간 연결은 `src/contracts/`에 정의된 타입으로만 한다.
 
-현재 계약은 **v0 초안**이다 (D 작성, decisions.md 8). 구현하면서 바꿔야 하면 아래 절차로 변경한다.
+현재 계약은 **v0 초안**이다 (D 작성, decisions.md "계약 v0 운영"). 구현하면서 바꿔야 하면 아래 절차로 변경한다.
 
 1. 계약을 바꾸는 PR은 제목에 `!`를 붙인다 (예: `feat(contracts)!: Ranker에 context 인자 추가`).
 2. 해당 계약을 **제공하는 역할과 사용하는 역할의 승인**을 받아 머지한다 (아래 표 기준. 4명 전원이 아니어도 된다).
