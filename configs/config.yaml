@@ -46,6 +46,12 @@ recommendation:
     cold_start_min_events: 5       # (명세) 이력 5개 미만은 인기+트렌딩
     new_item_days: 7               # (명세) 등록 7일 이내 노출 보장
   strategy: full_pipeline      # (명세) config로 전략 교체
+  popularity:                  # (팀) 인기·트렌딩 집계. cold start 폴백(D)과 popular 베이스라인(C) 공용
+    event_weights: {view: 1.0, cart: 3.0, purchase: 5.0}   # (TBD) impression·search는 집계 제외
+    popular_window_days: 7       # (TBD) 인기: as_of 이전 N일 가중 합
+    trending_recent_days: 1      # (TBD) 트렌딩: 최근 구간
+    trending_baseline_days: 7    # (TBD) 트렌딩: 비교 구간 (최근 구간 바로 앞)
+    trending_min_score: 5.0      # (TBD) 최근 구간 가중 합이 이보다 작으면 트렌딩 제외
 
 evaluation:
   search_k: 10                 # (명세)
