@@ -4,7 +4,7 @@ Stage 1 CandidateGenerator (C) → Stage 2 Ranker (C) → Stage 3 ReRanker (D)
 SessionEncoder (C)는 Stage 1·2에 단기 관심을 제공한다.
 
 흐름 (서빙과 오프라인 러너가 같은 순서로 호출한다):
-    session = SessionState(...)                         # D: Redis에서 조회
+    session = feature_store.get(user_id).session_state()  # D: Redis에서 조회 (features.py)
     candidates = generator.generate(user_id, n, session)
     scores = ranker.score(user_id, [c.product_id ...], context)
     scored = [ScoredItem(...)]                          # D: 카탈로그에서 카테고리·등록일을 붙인다
