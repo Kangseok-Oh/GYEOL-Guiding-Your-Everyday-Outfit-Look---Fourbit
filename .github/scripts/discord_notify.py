@@ -6,7 +6,8 @@
 
 GitHub 아이디 → 디스코드 ID 매핑은 저장소 변수 DISCORD_USER_IDS (JSON, PR 없이 설정에서 수정).
 없으면 .github/discord-users.json을 쓴다.
-웹훅 URL은 저장소 Secret DISCORD_WEBHOOK_URL. 없으면 아무것도 보내지 않고 끝낸다.
+웹훅 URL은 저장소 Secret DISCORD_PR_BOT (워크플로가 환경 변수 DISCORD_WEBHOOK_URL로 넘김).
+없으면 아무것도 보내지 않고 끝낸다.
 표준 라이브러리만 사용한다 (CI에서 uv 설치 없이 실행).
 """
 
