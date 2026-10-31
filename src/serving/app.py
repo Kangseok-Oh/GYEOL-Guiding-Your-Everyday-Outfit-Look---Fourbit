@@ -31,7 +31,9 @@ from src.contracts.api import (
     SearchResultItem,
     SessionContext,
 )
+from src.feature_store.factory import build_feature_store
 from src.serving.container import Services, build_services
+from src.serving.stubs import StubFeatureUpdater
 
 logger = logging.getLogger(__name__)
 
@@ -41,8 +43,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
     app.state.redis = redis.Redis(host=settings.redis_host, port=settings.redis_port)
-    app.state.services = build_services(get_config())
-    logger.info("API 서버 시작 (redis=%s:%s)", settings.redis_host, settings.redis_port)
+    feature_store, backend = build_feature_store(settings, StubFeatureUpdater())
+    app.state.feature_store_backend = backend
+    app.state.services = build_services(get_config(), feature_store=feature_store)
+    logger.info(
+        "API 서버 시작 (redis=%s:%s, feature_store=%s)",
+        settings.redis_host,
+        settings.redis_port,
+        backend,
+    )
     yield
     await app.state.redis.aclose()
 
@@ -63,7 +72,11 @@ async def health(request: Request) -> dict[str, str]:
         redis_status = "ok"
     except redis.RedisError:
         redis_status = "unavailable"
-    return {"status": "ok", "redis": redis_status}
+    return {
+        "status": "ok",
+        "redis": redis_status,
+        "feature_store": request.app.state.feature_store_backend,
+    }
 
 
 def _decode_image(data: str) -> Image.Image:

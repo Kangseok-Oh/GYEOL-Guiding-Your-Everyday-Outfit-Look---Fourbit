@@ -12,6 +12,7 @@ x-app: &app
   environment:
     REDIS_HOST: redis
     REDIS_PORT: "6379"
+    FEATURE_STORE_BACKEND: redis   # Docker에서는 Redis 필수 (연결 안 되면 API 시작 실패)
   volumes:
     - ./configs:/app/configs:ro
     - ./data:/app/data:ro
