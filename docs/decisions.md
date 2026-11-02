@@ -17,6 +17,7 @@
 | 결정 공유 경로 | 2026-10-31 | 팀 결정은 논의 장소와 관계없이 결론을 PR로 저장소에 남긴다 (decisions.md, 계약, AGENTS.md·CODEOWNERS, 미결 사항). 에이전트는 작업 전에 decisions.md를 확인한다 (AGENTS.md 10장) | 팀원별 AI 에이전트가 공통으로 보는 것은 저장소 파일뿐이다 | D |
 | 애매한 사항 처리 기준 | 2026-10-31 | 애매한 사항은 영향 범위(내 모듈 안/밖)와 구체안 유무로 처리 방법을 정한다: 혼자 결정 / 제안 PR / 미결 등록. 기록 기준은 "나중에 왜냐고 물을 만한 것", 미결·제안 PR은 기한 2일, 무응답 시 제안안으로 진행 (AGENTS.md 10장). decisions.md는 번호 없이 주제로 구분 | 처리 방식이 사람마다 달라지지 않게 하고, 응답 대기로 일정이 막히지 않게 한다 | D |
 | 머지 직전 최신화 | 2026-10-31 | 머지 직전에 PR 브랜치가 최신 `main`을 포함하는지 확인하고, 아니면 `main`을 병합해 CI 재통과 후 머지한다 (AGENTS.md 9장 `main` 보호 규칙 3번) | 브랜치 보호의 "최신 브랜치 필수"를 쓸 수 없어, 충돌 없이 합쳐져도 깨지는 경우를 규칙으로 막는다 | D |
+| 인기·트렌딩 집계 | 2026-10-31 | 인기·트렌딩 집계는 D가 `src/recommendation/reranking/popularity.py`에 하나만 구현하고 (계약 `src/contracts/popularity.py`, 파라미터 `recommendation.popularity`), cold start 폴백(D)과 popular 베이스라인(C)이 함께 쓴다 | "인기"의 정의가 두 곳에서 달라지지 않게 한다 | D, C |
 
 ## 미결 사항
 
@@ -27,4 +28,3 @@
 - [ ] 상품 5만 건 샘플링 기준 — A
 - [ ] 장기(User Tower)·단기(GRU) 결합 방식 — C
 - [ ] `users.persona`를 모델 피처에서 제외할지 (시뮬레이터 정보 누수 방지) — A, C
-- [ ] 인기 상품 집계 함수의 위치·소유 — D, C. D 제안: D가 `src/recommendation/reranking/`에 구현해 cold start 폴백에 쓰고, C의 `popular` 베이스라인도 이를 가져다 쓴다. 합의되면 계약에 시그니처 추가
