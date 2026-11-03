@@ -24,7 +24,8 @@ class OnlineUserFeatures(BaseModel):
     session_id: SessionId | None = None
     session_clicks: list[ProductId] = Field(default_factory=list)  # 현재 세션 클릭(view) 순서
     session_click_count: Annotated[int, Field(ge=0)] = 0
-    n_events_total: Annotated[int, Field(ge=0)] = 0  # cold start 판별 (이력 5개 미만)
+    # 행동 이력 수: search·view·cart·purchase만 센다 (impression 제외). cold start 판별 (5개 미만)
+    n_events_total: Annotated[int, Field(ge=0)] = 0
     updated_at: AwareDatetime | None = None
 
     def session_state(self) -> SessionState:
@@ -35,7 +36,10 @@ class FeatureUpdater(Protocol):
     """C 구현 (src/features/). 상태를 바꾸지 않고 새 상태를 돌려주는 순수 함수."""
 
     def apply(self, state: OnlineUserFeatures, event: Event) -> OnlineUserFeatures:
-        """이벤트 1건을 반영한다. 세션이 바뀌면 세션 피처를 초기화한다."""
+        """이벤트 1건을 반영한다. 세션이 바뀌면 세션 피처를 초기화한다.
+
+        impression은 n_events_total에 세지 않는다 (노출만 받은 사용자는 아직 신규 사용자다).
+        """
         ...
 
 
