@@ -1,7 +1,9 @@
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from src.common.seed import make_rng
 from src.contracts.recommendation import Reason, ScoredItem
+from src.recommendation.reranking.mab import EpsilonGreedy, MabExplorer
 from src.recommendation.reranking.simple import SimpleReRanker
 
 KST = ZoneInfo("Asia/Seoul")
@@ -14,6 +16,7 @@ def _reranker(exploration_slots: int = 1) -> SimpleReRanker:
         max_same_category_streak=2,
         exploration_slots=exploration_slots,
         new_item_days=7,
+        explorer=MabExplorer(EpsilonGreedy(0.1), make_rng("mab")),
         clock=lambda: NOW,
     )
 

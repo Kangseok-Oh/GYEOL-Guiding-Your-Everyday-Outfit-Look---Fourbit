@@ -18,10 +18,11 @@ import pandas as pd
 
 from src.common.config import get_path
 from src.contracts.features import FeatureStore
-from src.contracts.pipeline import Recommender
+from src.contracts.pipeline import FeedbackSink, Recommender
 from src.contracts.search import SearchEngine
 from src.feature_store.memory import InMemoryFeatureStore
 from src.recommendation.reranking.cold_start import ColdStartFallback
+from src.recommendation.reranking.mab import MabExplorer
 from src.recommendation.reranking.simple import SimpleReRanker
 from src.serving.catalog import Catalog, load_catalog
 from src.serving.recommender import StagedRecommender
@@ -50,6 +51,7 @@ class Services:
     catalog: Catalog
     search_engine: SearchEngine
     feature_store: FeatureStore
+    feedback_sink: FeedbackSink  # MAB 보상. POST /api/events와 A/B 러너가 이벤트를 넘긴다
     recommenders: Mapping[str, Recommender]
     default_strategy: str
 
@@ -105,6 +107,7 @@ def build_services(
     store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
     generator = StubCandidateGenerator(catalog)
     candidate_n = int(config["recommendation"]["candidate_n"])
+    explorer = MabExplorer.from_config(config)
 
     strategies: list[Recommender] = [
         StagedRecommender(
@@ -112,7 +115,7 @@ def build_services(
             feature_store=store,
             generator=generator,
             ranker=StubRanker(),
-            reranker=SimpleReRanker.from_config(config, clock),
+            reranker=SimpleReRanker.from_config(config, explorer, clock),
             session_encoder=StubSessionEncoder(catalog),
             cold_start=build_cold_start(config, catalog, clock),
             candidate_n=candidate_n,
@@ -125,6 +128,7 @@ def build_services(
         catalog=catalog,
         search_engine=StubSearchEngine(catalog),
         feature_store=store,
+        feedback_sink=explorer,
         recommenders={s.name: s for s in strategies},
         default_strategy=str(config["recommendation"]["strategy"]),
     )
