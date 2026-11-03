@@ -69,25 +69,31 @@ class Services:
 
 
 def build_cold_start(
-    config: dict[str, Any], catalog: Catalog, clock: Callable[[], datetime]
+    config: dict[str, Any],
+    catalog: Catalog,
+    clock: Callable[[], datetime],
+    events: pd.DataFrame | None = None,
 ) -> ColdStartFallback:
-    """paths.events가 있으면 그 로그로 인기·트렌딩을 집계하고, 없으면 stub 인기 순서를 쓴다.
+    """이벤트 로그로 인기·트렌딩을 집계한다. 로그가 없으면 stub 인기 순서를 쓴다.
+
+    events를 주면 그것을 쓰고(오프라인 러너), 주지 않으면 paths.events 파일을 읽는다.
 
     집계 시각은 지금과 로그 마지막 이벤트 직후 중 이른 쪽이다. 시뮬레이션 로그가 현재보다
     과거에 끝나도 인기 구간이 비지 않게 하고, 미래 이벤트는 쓰지 않는다.
-    TODO(D): 서버 실행 중 새 이벤트 반영(주기적 재집계), 오프라인 평가의 as_of별 재집계
+    TODO(D): 서버 실행 중 새 이벤트 반영(주기적 재집계)
     """
     rec = config["recommendation"]
-    path = get_path("events", config)
-    if not path.exists():
-        logger.warning("이벤트 로그 %s가 없어 cold start 폴백에 stub 인기 순서를 쓴다", path)
-        return ColdStartFallback(
-            popular=stub_popular_items(catalog),
-            trending=[],
-            min_events=int(rec["reranking"]["cold_start_min_events"]),
-            limit=int(rec["candidate_n"]),
-        )
-    events = pd.read_parquet(path, columns=["event_type", "product_id", "timestamp"])
+    if events is None:
+        path = get_path("events", config)
+        if not path.exists():
+            logger.warning("이벤트 로그 %s가 없어 cold start 폴백에 stub 인기 순서를 쓴다", path)
+            return ColdStartFallback(
+                popular=stub_popular_items(catalog),
+                trending=[],
+                min_events=int(rec["reranking"]["cold_start_min_events"]),
+                limit=int(rec["candidate_n"]),
+            )
+        events = pd.read_parquet(path, columns=["event_type", "product_id", "timestamp"])
     as_of = clock()
     if not events.empty:
         as_of = min(as_of, events["timestamp"].max().to_pydatetime() + timedelta(microseconds=1))
@@ -98,10 +104,12 @@ def build_services(
     config: dict[str, Any],
     clock: Callable[[], datetime] = now_kst,
     feature_store: FeatureStore | None = None,
+    events: pd.DataFrame | None = None,
 ) -> Services:
     """feature_store를 주지 않으면 메모리 FeatureStore를 쓴다.
 
     API는 src/feature_store/factory.py의 build_feature_store로 골라서 넘긴다.
+    events는 인기·트렌딩 집계용 로그다. 주지 않으면 paths.events를 읽는다 (build_cold_start).
     """
     catalog = load_catalog(config)
     store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
@@ -117,7 +125,7 @@ def build_services(
             ranker=StubRanker(),
             reranker=SimpleReRanker.from_config(config, explorer, clock),
             session_encoder=StubSessionEncoder(catalog),
-            cold_start=build_cold_start(config, catalog, clock),
+            cold_start=build_cold_start(config, catalog, clock, events),
             candidate_n=candidate_n,
             clock=clock,
         ),
