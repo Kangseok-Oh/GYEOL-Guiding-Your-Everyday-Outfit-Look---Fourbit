@@ -17,7 +17,7 @@
 - [ ] 공용 파일 `configs/`, `pyproject.toml`, `uv.lock` 변경 → 해당 값을 쓰는 역할 승인
 - [ ] 다른 역할의 모듈 변경 → 소유자 승인: <!-- @아이디 -->
 - [ ] API 응답 규격(AGENTS.md 7장)에 영향 → B, D 승인
-- [ ] 설계 결정을 `docs/decisions.md`에 기록함
+- [ ] 설계 결정을 `docs/decisions.md`의 자기 역할 구역에 기록함
 
 ## 검사 (AGENTS.md 9장)
 
