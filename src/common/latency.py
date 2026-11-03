@@ -1,7 +1,7 @@
 """응답 시간 측정 유틸. 명세 조건: warm-up 10회 후 100회 호출의 p95, 단건 요청 기준."""
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -32,16 +32,23 @@ def measure_latency(
     for _ in range(warmup_calls):
         fn()
 
-    samples_ms = np.empty(measured_calls, dtype=np.float64)
-    for i in range(measured_calls):
+    samples_ms = []
+    for _ in range(measured_calls):
         start = time.perf_counter()
         fn()
-        samples_ms[i] = (time.perf_counter() - start) * 1000.0
+        samples_ms.append((time.perf_counter() - start) * 1000.0)
+    return summarize_ms(samples_ms)
 
+
+def summarize_ms(samples_ms: Sequence[float]) -> LatencyReport:
+    """이미 잰 지연 시간(ms) 목록을 요약한다. 서버가 응답에 담아 준 Stage 시간 등에 쓴다."""
+    if not samples_ms:
+        raise ValueError("samples_ms가 비어 있다.")
+    arr = np.asarray(samples_ms, dtype=np.float64)
     return LatencyReport(
-        p50_ms=float(np.percentile(samples_ms, 50)),
-        p95_ms=float(np.percentile(samples_ms, 95)),
-        mean_ms=float(samples_ms.mean()),
-        max_ms=float(samples_ms.max()),
-        n_calls=measured_calls,
+        p50_ms=float(np.percentile(arr, 50)),
+        p95_ms=float(np.percentile(arr, 95)),
+        mean_ms=float(arr.mean()),
+        max_ms=float(arr.max()),
+        n_calls=len(arr),
     )
