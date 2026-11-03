@@ -3,7 +3,7 @@
 - 다양성: 같은 category_l2가 max_same_category_streak개를 넘게 연속으로 나오지 않는다
 - 탐색 슬롯: 마지막 exploration_slots개를 상위 목록 밖 후보에서 무작위로 채운다 (MAB는 추후)
 - 신규 상품: 등록 new_item_days일 이내 상품이 없으면 하나를 끼워 넣는다
-- cold start(이력 5개 미만 폴백)는 추후 FeatureStore와 연결해 추가한다
+- cold start(이력 5개 미만): cold_start.py가 만든 폴백 목록에도 같은 규칙을 적용한다
 """
 
 from collections.abc import Callable, Sequence
