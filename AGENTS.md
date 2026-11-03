@@ -79,6 +79,7 @@
 | 환경 관리 | uv | 0.12 |
 | 딥러닝 | torch | 2.14 (CPU 인덱스 기본) |
 | CLIP | transformers | 5.18 (한국어 CLIP 호환 문제 시 4.x로 고정) |
+| 토크나이저 | sentencepiece | 0.2 (SigLIP 다국어 모델용, decisions.md "한국어 CLIP 모델") |
 | 벡터 검색 | faiss-cpu | 1.15 |
 | API | fastapi / uvicorn / pydantic / python-multipart | 0.142 / 0.54 / 2.13 / 0.0.32 |
 | 대시보드 | streamlit / plotly | 1.65 / 7.1 |
@@ -207,7 +208,8 @@ gh pr checks <PR 번호> --watch
 | 다른 역할의 모듈 | 그 모듈 소유자 |
 | API 응답 규격 (7장) | B, D |
 
-- 승인자는 CODEOWNERS로 자동 지정된다. 자기 모듈만 바꾼 PR에는 리뷰 요청이 가지 않는다.
+- **경계 PR은 작성자가 승인자를 직접 리뷰어로 지정한다** (`gh pr create --reviewer <아이디>` 또는 `gh pr edit <번호> --add-reviewer <아이디>`). 저장소 플랜(비공개 + Free) 제약으로 CODEOWNERS 자동 지정이 동작하지 않는다. 리뷰어를 지정해야 디스코드 알림도 간다.
+- 승인자 아이디는 `.github/CODEOWNERS`에서 찾는다. 자기 모듈만 바꾼 PR은 리뷰어를 지정하지 않는다.
 - 저장소 관리자도 같은 기준을 따른다.
 
 ### 최종 교차 검증 (W9, 12/5 코드 동결 전)
