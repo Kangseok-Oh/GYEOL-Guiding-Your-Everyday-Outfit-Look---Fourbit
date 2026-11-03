@@ -21,6 +21,7 @@ from src.contracts.pipeline import (
     RecommendationResult,
     StageLatency,
 )
+from src.contracts.popularity import ItemScore
 from src.contracts.recommendation import (
     Candidate,
     CandidateGenerator,
@@ -40,6 +41,13 @@ def _unit(*parts: object) -> float:
     """입력에서 결정적으로 만든 [0, 1) 값."""
     digest = hashlib.sha256("|".join(map(str, parts)).encode()).digest()
     return int.from_bytes(digest[:8], "big") / 2**64
+
+
+def stub_popular_items(catalog: Catalog) -> list[ItemScore]:
+    """이벤트 로그가 없을 때 쓰는 가짜 인기 순위 (모든 상품, 결정적 순서)."""
+    ranked = [ItemScore(product_id=p.product_id, score=_unit("popular", p.product_id))
+              for p in catalog.all()]  # fmt: skip
+    return sorted(ranked, key=lambda s: s.score, reverse=True)
 
 
 class StubSearchEngine:
@@ -175,8 +183,7 @@ class StubPopularRecommender(_BaselineStub):
 
     def __init__(self, catalog: Catalog, feature_store: FeatureStore) -> None:
         super().__init__(feature_store)
-        ranked = [(p.product_id, _unit("popular", p.product_id)) for p in catalog.all()]
-        self._popular = sorted(ranked, key=lambda x: x[1], reverse=True)
+        self._popular = [(s.product_id, s.score) for s in stub_popular_items(catalog)]
 
     def _ranked(self, user_id: str) -> list[tuple[str, float]]:
         return self._popular

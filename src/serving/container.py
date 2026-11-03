@@ -7,16 +7,22 @@ StubPopularRecommender → C의 인기도 베이스라인, StubFeatureUpdater �
 A/B 테스트·오프라인 평가는 services.get_recommender("<이름>")으로 원하는 전략을 쓴다.
 """
 
+import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
+import pandas as pd
+
+from src.common.config import get_path
 from src.contracts.features import FeatureStore
-from src.contracts.pipeline import Recommender
+from src.contracts.pipeline import FeedbackSink, Recommender
 from src.contracts.search import SearchEngine
 from src.feature_store.memory import InMemoryFeatureStore
+from src.recommendation.reranking.cold_start import ColdStartFallback
+from src.recommendation.reranking.mab import MabExplorer
 from src.recommendation.reranking.simple import SimpleReRanker
 from src.serving.catalog import Catalog, load_catalog
 from src.serving.recommender import StagedRecommender
@@ -28,7 +34,10 @@ from src.serving.stubs import (
     StubSearchEngine,
     StubSessionEncoder,
     StubTwoTowerOnlyRecommender,
+    stub_popular_items,
 )
+
+logger = logging.getLogger(__name__)
 
 KST = ZoneInfo("Asia/Seoul")
 
@@ -42,6 +51,7 @@ class Services:
     catalog: Catalog
     search_engine: SearchEngine
     feature_store: FeatureStore
+    feedback_sink: FeedbackSink  # MAB 보상. POST /api/events와 A/B 러너가 이벤트를 넘긴다
     recommenders: Mapping[str, Recommender]
     default_strategy: str
 
@@ -58,6 +68,32 @@ class Services:
             raise ValueError(f"알 수 없는 추천 전략 {name!r}. 가능한 값: {known}") from None
 
 
+def build_cold_start(
+    config: dict[str, Any], catalog: Catalog, clock: Callable[[], datetime]
+) -> ColdStartFallback:
+    """paths.events가 있으면 그 로그로 인기·트렌딩을 집계하고, 없으면 stub 인기 순서를 쓴다.
+
+    집계 시각은 지금과 로그 마지막 이벤트 직후 중 이른 쪽이다. 시뮬레이션 로그가 현재보다
+    과거에 끝나도 인기 구간이 비지 않게 하고, 미래 이벤트는 쓰지 않는다.
+    TODO(D): 서버 실행 중 새 이벤트 반영(주기적 재집계), 오프라인 평가의 as_of별 재집계
+    """
+    rec = config["recommendation"]
+    path = get_path("events", config)
+    if not path.exists():
+        logger.warning("이벤트 로그 %s가 없어 cold start 폴백에 stub 인기 순서를 쓴다", path)
+        return ColdStartFallback(
+            popular=stub_popular_items(catalog),
+            trending=[],
+            min_events=int(rec["reranking"]["cold_start_min_events"]),
+            limit=int(rec["candidate_n"]),
+        )
+    events = pd.read_parquet(path, columns=["event_type", "product_id", "timestamp"])
+    as_of = clock()
+    if not events.empty:
+        as_of = min(as_of, events["timestamp"].max().to_pydatetime() + timedelta(microseconds=1))
+    return ColdStartFallback.from_events(events, as_of, config)
+
+
 def build_services(
     config: dict[str, Any],
     clock: Callable[[], datetime] = now_kst,
@@ -71,6 +107,7 @@ def build_services(
     store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
     generator = StubCandidateGenerator(catalog)
     candidate_n = int(config["recommendation"]["candidate_n"])
+    explorer = MabExplorer.from_config(config)
 
     strategies: list[Recommender] = [
         StagedRecommender(
@@ -78,8 +115,9 @@ def build_services(
             feature_store=store,
             generator=generator,
             ranker=StubRanker(),
-            reranker=SimpleReRanker.from_config(config, clock),
+            reranker=SimpleReRanker.from_config(config, explorer, clock),
             session_encoder=StubSessionEncoder(catalog),
+            cold_start=build_cold_start(config, catalog, clock),
             candidate_n=candidate_n,
             clock=clock,
         ),
@@ -90,6 +128,7 @@ def build_services(
         catalog=catalog,
         search_engine=StubSearchEngine(catalog),
         feature_store=store,
+        feedback_sink=explorer,
         recommenders={s.name: s for s in strategies},
         default_strategy=str(config["recommendation"]["strategy"]),
     )
