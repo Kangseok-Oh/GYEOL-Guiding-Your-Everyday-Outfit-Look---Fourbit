@@ -113,6 +113,7 @@ class StubFeatureUpdater:
 
     def apply(self, state: OnlineUserFeatures, event: Event) -> OnlineUserFeatures:
         new_session = event.session_id != state.session_id
+        is_impression = event.event_type is EventType.IMPRESSION  # 행동 이력에 세지 않는다
         session_clicks = [] if new_session else list(state.session_clicks)
         recent_views = list(state.recent_views)
         if event.event_type is EventType.VIEW and event.product_id is not None:
@@ -124,7 +125,7 @@ class StubFeatureUpdater:
                 "session_clicks": session_clicks,
                 "session_click_count": len(session_clicks),
                 "recent_views": recent_views,
-                "n_events_total": state.n_events_total + 1,
+                "n_events_total": state.n_events_total + int(not is_impression),
                 "updated_at": event.timestamp,
             }
         )
