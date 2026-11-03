@@ -142,6 +142,7 @@ def recommend(
 
 @app.post("/api/events")
 def ingest_events(body: EventIngestRequest, request: Request) -> EventIngestResponse:
-    # TODO(D): MAB 보상 반영 (FeedbackSink.observe)
-    _services(request).feature_store.ingest(body.events)
+    services = _services(request)
+    services.feature_store.ingest(body.events)
+    services.feedback_sink.observe(body.events)
     return EventIngestResponse(accepted=len(body.events))
