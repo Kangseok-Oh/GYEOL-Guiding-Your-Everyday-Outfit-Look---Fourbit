@@ -20,12 +20,12 @@
 | 인기·트렌딩 집계 | 2026-10-31 | 인기·트렌딩 집계는 D가 `src/recommendation/reranking/popularity.py`에 하나만 구현하고 (계약 `src/contracts/popularity.py`, 파라미터 `recommendation.popularity`), cold start 폴백(D)과 popular 베이스라인(C)이 함께 쓴다 | "인기"의 정의가 두 곳에서 달라지지 않게 한다 | D, C |
 | cold start 폴백 | 2026-11-03 | 이력(`n_events_total`)이 `cold_start_min_events` 미만인 사용자는 후보 생성·랭킹을 건너뛰고, 인기·트렌딩을 1개씩 번갈아(인기 먼저) 섞은 목록을 같은 ReRanker에 넣는다. 인기·트렌딩 집계 시각은 "지금"과 "이벤트 로그 마지막 시각 직후" 중 이른 쪽 | 신규 사용자에게도 다양성·탐색 슬롯·신규 상품 규칙을 똑같이 적용한다 (최종 검증 항목). 시뮬레이션 로그가 현재보다 과거에 끝나도 인기 구간이 비지 않게 하고, 미래 이벤트는 쓰지 않는다 | D |
 | MAB 탐색 슬롯 | 2026-11-03 | MAB의 팔은 중분류(`category_l2`)로 하고 통계는 모든 사용자가 공유한다. 탐색 슬롯마다 정책(`mab_algorithm`: epsilon_greedy·ucb)이 중분류를 고르고 그 안에서 점수가 가장 높은 후보를 넣는다. 보상은 계약 v0대로 탐색 상품 impression 후 같은 세션 view면 1, view 없이 세션이 바뀌면 0이고, impression이 안 온 탐색 상품은 학습에 쓰지 않는다 | 상품 5만 개를 팔로 두면 팔마다 보상이 거의 쌓이지 않는다. 노출이 확인되지 않은 추천(대시보드 호출 등)으로 보상을 왜곡하지 않는다 | D |
+| 한국어 CLIP 모델 | 2026-10-31 | `search.clip_model`은 `google/siglip-base-patch16-256-multilingual`(임베딩 768차원)로 하고, 토크나이저에 필요한 `sentencepiece`를 의존성에 추가 | 공개 패션 상품 2,000개와 한국어 쿼리 300개로 후보 5개를 CPU에서 비교한 결과 한국어 텍스트 MRR 0.664, NDCG@10 0.631로 가장 높았고 seed를 바꿔 4번 돌려도 순위가 같았다. Bingsu large는 CPU에서 너무 느려 제외. H&M 샘플이 나오면 재확인 | B |
 
 ## 미결 사항
 
 형식: `- [ ] 내용 — 담당 (기한 YYYY-MM-DD)`. 기한까지 응답이 없으면 제안자의 안으로 진행한다.
 
-- [ ] 한국어 CLIP 모델 선정 (`configs/config.yaml` `search.clip_model`) — B
 - [ ] 시뮬레이터 페르소나 파라미터·전이 확률 보정값 (`configs/simulator.yaml`) — A
 - [ ] 상품 5만 건 샘플링 기준 — A
 - [ ] 장기(User Tower)·단기(GRU) 결합 방식 — C
