@@ -29,4 +29,3 @@
 - [ ] 상품 5만 건 샘플링 기준 — A
 - [ ] 장기(User Tower)·단기(GRU) 결합 방식 — C
 - [ ] `users.persona`를 모델 피처에서 제외할지 (시뮬레이터 정보 누수 방지) — A, C
-- [ ] cold start 판별의 "이력 5개"에 impression을 넣을지 (`OnlineUserFeatures.n_events_total`을 세는 `FeatureUpdater`). D 제안: impression은 빼고 search·view·cart·purchase만 센다. 노출만 많이 받은 사용자가 신규 사용자 폴백에서 빠지지 않게 하기 위해서다 — C, D (기한 2026-11-05)
