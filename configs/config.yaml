@@ -29,7 +29,7 @@ data:
 
 search:
   default_k: 10                # (명세)
-  clip_model: null             # (TBD) 한국어 지원 CLIP 후보 비교 후 결정
+  clip_model: google/siglip-base-patch16-256-multilingual  # decisions.md "한국어 CLIP 모델"
   index_type: ivf_pq           # (명세) ivf_pq | hnsw
   nprobe: 16                   # (TBD) 튜닝 대상
   hnsw_ef_search: 64           # (TBD) 튜닝 대상
