@@ -65,6 +65,17 @@ docker compose up --build    # Redis + API(:8000) + 대시보드(:8501)
 - `.env`가 없으면 기본값으로 실행된다. compose 안에서 `REDIS_HOST`는 항상 `redis`다.
 - 이미지는 `docker/Dockerfile` 하나에서 `api`, `dashboard` target으로 나뉜다.
 
+### 응답 시간 측정
+
+서버를 띄운 상태에서 명세 조건(warm-up 10회 후 100회 호출의 p95)으로 검색·추천 API, 후보 추출, 피처 조회를 잰다. 예산은 `configs/config.yaml`의 `latency.budgets_ms`이고, 하나라도 넘으면 종료 코드 1이다.
+
+```bash
+uv run --env-file .env python -m src.serving.benchmark --output docs/latency.json
+```
+
+- 결과 JSON에 실측 하드웨어 정보(측정한 머신)가 같이 남는다.
+- 벤치마크 전용 사용자(`U990001`, `U990002`)에게 이벤트를 넣으므로 서버 상태가 조금 바뀐다.
+
 ## 저장소 구조
 
 [AGENTS.md](AGENTS.md) 3장 참고.
