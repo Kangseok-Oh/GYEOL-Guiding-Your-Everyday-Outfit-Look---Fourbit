@@ -33,7 +33,13 @@ search:
   index_type: ivf_pq           # (명세) ivf_pq | hnsw
   nprobe: 16                   # (TBD) 튜닝 대상
   hnsw_ef_search: 64           # (TBD) 튜닝 대상
+  hnsw_m: 32                   # (TBD) HNSW 이웃 수
+  ivf_nlist: 256               # (TBD) IVF 클러스터 수. 벡터가 nlist×39개 미만이면 flat으로 대신함
+  pq_m: 64                     # (TBD) PQ 서브벡터 수. 임베딩 차원(768)의 약수
   image_batch_size: 32         # (명세 권장)
+  text_max_length: 64          # (팀) SigLIP 텍스트 최대 토큰 수 (학습 설정과 같게)
+  product_text_weight: 0.5     # (TBD) 상품 벡터 = 텍스트×w + 이미지×(1-w)
+  hybrid_text_weight: 0.5      # (TBD) 하이브리드 쿼리 = 텍스트×w + 이미지×(1-w)
 
 recommendation:
   default_top_n: 10            # (명세)
