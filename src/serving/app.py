@@ -31,7 +31,7 @@ from src.contracts.api import (
     SearchResultItem,
     SessionContext,
 )
-from src.feature_store.factory import build_feature_store
+from src.feature_store.factory import build_feature_store, build_mab_stats
 from src.serving.container import Services, build_services
 from src.serving.stubs import StubFeatureUpdater
 
@@ -45,7 +45,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.redis = redis.Redis(host=settings.redis_host, port=settings.redis_port)
     feature_store, backend = build_feature_store(settings, StubFeatureUpdater())
     app.state.feature_store_backend = backend
-    app.state.services = build_services(get_config(), feature_store=feature_store)
+    app.state.services = build_services(
+        get_config(), feature_store=feature_store, mab_stats=build_mab_stats(settings, backend)
+    )
     logger.info(
         "API 서버 시작 (redis=%s:%s, feature_store=%s)",
         settings.redis_host,

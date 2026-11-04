@@ -24,7 +24,7 @@ from src.contracts.pipeline import FeedbackSink, Recommender
 from src.contracts.search import SearchEngine
 from src.feature_store.memory import InMemoryFeatureStore
 from src.recommendation.reranking.cold_start import ColdStartFallback
-from src.recommendation.reranking.mab import MabExplorer
+from src.recommendation.reranking.mab import ArmStatsStore, MabExplorer
 from src.recommendation.reranking.simple import SimpleReRanker
 from src.serving.catalog import Catalog, load_catalog
 from src.serving.models import (
@@ -117,6 +117,7 @@ def build_services(
     feature_store: FeatureStore | None = None,
     events: pd.DataFrame | None = None,
     models_as_of: datetime | None = None,
+    mab_stats: ArmStatsStore | None = None,
 ) -> Services:
     """feature_store를 주지 않으면 메모리 FeatureStore를 쓴다.
 
@@ -124,6 +125,7 @@ def build_services(
     events는 인기·트렌딩 집계용 로그다. 주지 않으면 paths.events를 읽는다 (build_cold_start).
     models_as_of를 주면(오프라인 러너) 모델을 한 번만 로드하고 그 시각 이후 데이터로 학습한 버전을
     거부한다.
+    mab_stats를 주면 MAB 팔별 통계를 거기에 저장한다 (API: Redis). 없으면 메모리에만 둔다.
     """
     catalog = load_catalog(config)
     store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
@@ -142,7 +144,7 @@ def build_services(
     logger.info("추천 모델 버전 (None은 stub): %s", models.versions())
     generator = SwappableGenerator(models)
     candidate_n = int(config["recommendation"]["candidate_n"])
-    explorer = MabExplorer.from_config(config)
+    explorer = MabExplorer.from_config(config, mab_stats)
 
     strategies: list[Recommender] = [
         StagedRecommender(

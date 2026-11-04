@@ -140,3 +140,27 @@ def test_events_api_feeds_mab_reward() -> None:
             stats = client.app.state.services.feedback_sink.stats()  # type: ignore[attr-defined]
     get_settings.cache_clear()
     assert sum(s.reward_sum for s in stats.values()) == 1.0
+
+
+class _RecordingStore:
+    def __init__(self, initial: dict[str, ArmStats]) -> None:
+        self.initial = initial
+        self.added: list[tuple[str, float]] = []
+
+    def load(self) -> dict[str, ArmStats]:
+        return {a: ArmStats(s.pulls, s.reward_sum) for a, s in self.initial.items()}
+
+    def add(self, arm: str, reward: float) -> None:
+        self.added.append((arm, reward))
+
+
+def test_stats_store_seeds_stats_and_receives_rewards() -> None:
+    store = _RecordingStore({"코트": ArmStats(10, 6.0)})
+    explorer = MabExplorer(EpsilonGreedy(0.0), _rng(), store)
+    assert explorer.stats() == {"코트": ArmStats(10, 6.0)}  # 재시작 전 통계로 시작한다
+
+    knit, coat = _item("P1", "니트", 0.9), _item("P2", "코트", 0.1)
+    assert [s.product_id for s in explorer.pick("U1", [knit, coat], 1, [], _never_breaks)] == ["P2"]
+    explorer.observe([_event(1, "impression", "P2"), _event(2, "view", "P2")])
+    assert store.added == [("코트", 1.0)]
+    assert explorer.stats()["코트"] == ArmStats(11, 7.0)

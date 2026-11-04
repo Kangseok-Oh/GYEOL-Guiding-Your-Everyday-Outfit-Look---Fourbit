@@ -7,7 +7,10 @@
   같은 세션에서 그 상품의 view가 오면 1, view 없이 그 사용자의 다른 세션 이벤트가 오면 0.
   impression이 오지 않은 탐색 상품(노출 확인 안 됨)은 학습에 쓰지 않는다.
 
-상태는 프로세스 메모리에 둔다 (API 1 프로세스 기준). TODO(D): 재시작·다중 워커용 Redis 저장
+팔별 통계는 stats_store를 주면 거기에 저장한다 (API: Redis, src/feature_store/mab_stats.py).
+시작할 때 한 번 읽고, 이후 읽기는 프로세스 메모리 사본으로 하며 보상은 사본과 저장소에 같이 더한다.
+API 1 프로세스 기준이다. 여러 워커면 각자 시작 시점 값 + 자기 보상만 본다.
+보상 대기 목록(노출 확인 전 탐색 상품)은 메모리에만 두므로 재시작하면 그 보상은 버려진다.
 """
 
 import math
@@ -31,6 +34,16 @@ class ArmStats:
     @property
     def mean(self) -> float:
         return self.reward_sum / self.pulls if self.pulls else 0.0
+
+
+class ArmStatsStore(Protocol):
+    """팔별 통계 영구 저장소."""
+
+    def load(self) -> dict[str, ArmStats]: ...
+
+    def add(self, arm: str, reward: float) -> None:
+        """pulls += 1, reward_sum += reward (원자적으로)."""
+        ...
 
 
 class BanditPolicy(Protocol):
@@ -81,15 +94,23 @@ class _Pending:
 class MabExplorer:
     """탐색 슬롯 선택(ReRanker가 호출)과 보상 반영(FeedbackSink.observe)을 함께 맡는다."""
 
-    def __init__(self, policy: BanditPolicy, rng: np.random.Generator) -> None:
+    def __init__(
+        self,
+        policy: BanditPolicy,
+        rng: np.random.Generator,
+        stats_store: ArmStatsStore | None = None,
+    ) -> None:
         self._policy = policy
         self._rng = rng
-        self._stats: dict[str, ArmStats] = {}
+        self._store = stats_store
+        self._stats: dict[str, ArmStats] = stats_store.load() if stats_store else {}
         self._pending: dict[str, dict[str, _Pending]] = {}  # user_id → product_id → 대기 중
         self._lock = threading.Lock()
 
     @classmethod
-    def from_config(cls, config: dict[str, Any]) -> "MabExplorer":
+    def from_config(
+        cls, config: dict[str, Any], stats_store: ArmStatsStore | None = None
+    ) -> "MabExplorer":
         rr = config["recommendation"]["reranking"]
         algorithm = str(rr["mab_algorithm"])
         policy: BanditPolicy
@@ -101,7 +122,7 @@ class MabExplorer:
             raise ValueError(
                 f"알 수 없는 mab_algorithm {algorithm!r}. 가능한 값: epsilon_greedy, ucb"
             )
-        return cls(policy, make_rng("mab"))
+        return cls(policy, make_rng("mab"), stats_store)
 
     def pick(
         self,
@@ -164,6 +185,8 @@ class MabExplorer:
             del pending[event.product_id or ""]
 
     def _reward(self, arm: str, reward: float) -> None:
+        if self._store is not None:
+            self._store.add(arm, reward)
         stats = self._stats.setdefault(arm, ArmStats())
         stats.pulls += 1
         stats.reward_sum += reward
