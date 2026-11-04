@@ -23,7 +23,8 @@
 - 로더는 CPU에서 동작해야 하고(GPU는 torch.cuda.is_available()일 때만), 학습을 하지 않는다.
   실시간 행동 피처는 deps.feature_store로만 읽는다. 오프라인 러너는 as_of 이전 이벤트만 담은
   스토어를 넘기므로, 로더·모델이 Redis나 이벤트 파일을 직접 읽으면 leakage가 생긴다.
-  버전 디렉터리 산출물(학습 기간 데이터로 만든 것)과 users 같은 정적 정보는 직접 읽어도 된다.
+  상품·사용자 프로필 같은 정적 정보는 deps.products·deps.users로 받고, 버전 디렉터리 산출물
+  (학습 기간 데이터로 만든 것)은 직접 읽는다.
 - 오프라인 평가에서 D는 meta.data.valid_end <= as_of인 버전만 로드한다 (test 기간 학습 방지).
 """
 
@@ -36,7 +37,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from src.contracts.features import FeatureStore
 from src.contracts.recommendation import CandidateGenerator, Ranker, SessionEncoder
-from src.contracts.schemas import Product
+from src.contracts.schemas import Product, User
 
 ModelName = Literal["two_tower", "deepfm", "session_gru"]
 
@@ -95,6 +96,8 @@ class ModelDeps:
 
     config: dict[str, Any]  # configs/config.yaml 전체
     products: list[Product]  # 상품 카탈로그 (paths.products)
+    # 사용자 프로필 (paths.users). persona는 decisions.md 미결(A·C) 결론 전까지 피처로 쓰지 않는다
+    users: list[User]
     feature_store: FeatureStore  # 온라인 사용자 피처. 오프라인 러너는 as_of 시점 스토어
     session_encoder: SessionEncoder | None = None  # two_tower 로드 시 session_gru 결과
 

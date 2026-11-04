@@ -79,6 +79,7 @@ def test_loader_receives_version_dir_meta_and_deps(tmp_path: Path) -> None:
     deps = ModelDeps(
         config=get_config(),
         products=catalog.all(),
+        users=[],
         feature_store=InMemoryFeatureStore(StubFeatureUpdater()),
     )
     meta = ModelMeta(
