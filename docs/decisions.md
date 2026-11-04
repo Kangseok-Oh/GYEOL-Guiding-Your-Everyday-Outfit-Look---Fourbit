@@ -51,6 +51,7 @@
 | MAB 탐색 슬롯 | 2026-11-03 | MAB의 팔은 중분류(`category_l2`)로 하고 통계는 모든 사용자가 공유한다. 탐색 슬롯마다 정책(`mab_algorithm`: epsilon_greedy·ucb)이 중분류를 고르고 그 안에서 점수가 가장 높은 후보를 넣는다. 보상은 계약 v0대로 탐색 상품 impression 후 같은 세션 view면 1, view 없이 세션이 바뀌면 0이고, impression이 안 온 탐색 상품은 학습에 쓰지 않는다 | 상품 5만 개를 팔로 두면 팔마다 보상이 거의 쌓이지 않는다. 노출이 확인되지 않은 추천(대시보드 호출 등)으로 보상을 왜곡하지 않는다 | D |
 | 행동 이력 수 정의 | 2026-11-03 | cold start 판별의 "행동 이력"(`OnlineUserFeatures.n_events_total`)은 search·view·cart·purchase만 세고 impression은 뺀다. `FeatureUpdater`(C)가 이 기준으로 센다 | impression은 사용자 행동이 아니라 시스템이 보여 준 기록이다. 넣으면 추천을 몇 번 받기만 한 사용자가 행동 없이도 신규 사용자 폴백에서 빠진다 | D 제안, C 확인 |
 | 오프라인 러너 시점 고정 | 2026-11-03 | 오프라인 러너(`src/recommendation/pipeline.py`)는 `as_of` 이전(`timestamp < as_of`) 이벤트만으로 메모리 FeatureStore와 인기·트렌딩을 새로 만들고, 시계를 `as_of`로 고정해 서빙과 같은 `build_services`로 추천한다. 평가는 `as_of`를 test 시작 시각(`SplitMeta.valid_end`)으로 준다 | 서빙 코드와 같은 Recommender를 쓰면서 test 기간 이벤트가 피처·인기·신규 상품 판단에 섞이지 않게 한다 (leakage 금지) | D 제안, C 확인 |
+| CT 재학습 트리거 기준 | 2026-11-04 | 신규 로그는 모델마다 `CURRENT` 버전의 학습 데이터 끝(`meta.data.valid_end`) 이후(`>=`) `paths.events` 이벤트 수로 센다. `retrain_new_log_threshold` 이상이거나 모니터 지표가 임계값 **미만**(같으면 목표 달성)이면 `RetrainRequest`를 쓴다. 성능 저하가 있으면 reason은 `metric_drop`. 현재 버전 생성 이후의 요청이 남아 있으면 다시 쓰지 않고, `CURRENT`가 없는 모델(첫 학습 전)은 건너뛴다 | 모델이 실제로 학습한 데이터 기준으로 세야 재학습 후 카운트가 자연스럽게 0부터 다시 시작한다. 재학습 job이 처리하기 전 같은 요청이 쌓이지 않게 한다 | D |
 
 ## 미결 사항
 
@@ -76,4 +77,4 @@
 
 ### D 서빙·인프라
 
-(없음)
+- [ ] 실시간 이벤트(`POST /api/events`, 시뮬레이터 실시간 모드)를 어디에 저장할지. 지금은 FeatureStore·MAB에만 반영되고 파일로 남지 않아, CT 신규 로그 집계(`paths.events` 기준)와 재학습 데이터에 들어가지 않는다. D 안: API가 받은 이벤트를 `data/` 아래 추가 로그로 쓰고, 재학습 job(C)과 CT 모니터(D)가 `paths.events`와 합쳐 읽는다 — D 제안, A·C 확인 (기한 2026-11-06)
