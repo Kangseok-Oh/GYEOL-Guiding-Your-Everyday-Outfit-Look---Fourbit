@@ -111,13 +111,24 @@ uv run --env-file .env uvicorn src.serving.app:app --reload     # API  http://lo
 uv run --env-file .env streamlit run dashboard/app.py           # 대시보드 http://localhost:8501
 ```
 
+### 검색 인덱스와 CLIP 가중치
+
+검색 인덱스(`models/faiss/`)가 있으면 API가 CLIP 검색을 쓰고, 없으면 stub 검색으로 뜬다. 인덱스를 빌드할 때 CLIP 가중치를 Hugging Face에서 받아 `.env`의 `HF_HOME`(`models/hf/`)에 저장한다. 저장소 루트에서 실행한다.
+
+```bash
+uv run --env-file .env python -m src.search.build    # 가중치 받기(처음 1회, 약 1.4GB) + 인덱스 빌드
+```
+
+- Docker 컨테이너는 `models/hf/`를 읽기 전용으로 쓰고 Hugging Face에 접속하지 않는다 (`HF_HUB_OFFLINE=1`). `--env-file .env` 없이 빌드하면 가중치가 `~/.cache/huggingface`에 저장돼 컨테이너가 찾지 못하고 시작에 실패한다.
+- macOS에서는 torch와 faiss의 OpenMP 런타임이 충돌한다. 로컬에서 검색 코드를 실행·테스트할 때 `KMP_DUPLICATE_LIB_OK=TRUE OMP_NUM_THREADS=1`을 앞에 붙인다 (Linux·Docker는 영향 없음).
+
 ### Docker로 전체 실행
 
 ```bash
 docker compose up --build    # Redis + API(:8000) + 대시보드(:8501)
 ```
 
-- `data/`, `models/`, `configs/`는 이미지에 넣지 않고 읽기 전용 볼륨으로 마운트한다.
+- `data/`, `models/`, `configs/`는 이미지에 넣지 않고 읽기 전용 볼륨으로 마운트한다. CLIP 가중치도 `models/hf/`에서 읽는다 (위 절).
 - `.env`가 없으면 기본값으로 실행된다. compose 안에서 `REDIS_HOST`는 항상 `redis`다.
 - 이미지는 `docker/Dockerfile` 하나에서 `api`, `dashboard` target으로 나뉜다.
 
