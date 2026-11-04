@@ -51,6 +51,7 @@
 | MAB 탐색 슬롯 | 2026-11-03 | MAB의 팔은 중분류(`category_l2`)로 하고 통계는 모든 사용자가 공유한다. 탐색 슬롯마다 정책(`mab_algorithm`: epsilon_greedy·ucb)이 중분류를 고르고 그 안에서 점수가 가장 높은 후보를 넣는다. 보상은 계약 v0대로 탐색 상품 impression 후 같은 세션 view면 1, view 없이 세션이 바뀌면 0이고, impression이 안 온 탐색 상품은 학습에 쓰지 않는다 | 상품 5만 개를 팔로 두면 팔마다 보상이 거의 쌓이지 않는다. 노출이 확인되지 않은 추천(대시보드 호출 등)으로 보상을 왜곡하지 않는다 | D |
 | 행동 이력 수 정의 | 2026-11-03 | cold start 판별의 "행동 이력"(`OnlineUserFeatures.n_events_total`)은 search·view·cart·purchase만 세고 impression은 뺀다. `FeatureUpdater`(C)가 이 기준으로 센다 | impression은 사용자 행동이 아니라 시스템이 보여 준 기록이다. 넣으면 추천을 몇 번 받기만 한 사용자가 행동 없이도 신규 사용자 폴백에서 빠진다 | D 제안, C 확인 |
 | 오프라인 러너 시점 고정 | 2026-11-03 | 오프라인 러너(`src/recommendation/pipeline.py`)는 `as_of` 이전(`timestamp < as_of`) 이벤트만으로 메모리 FeatureStore와 인기·트렌딩을 새로 만들고, 시계를 `as_of`로 고정해 서빙과 같은 `build_services`로 추천한다. 평가는 `as_of`를 test 시작 시각(`SplitMeta.valid_end`)으로 준다 | 서빙 코드와 같은 Recommender를 쓰면서 test 기간 이벤트가 피처·인기·신규 상품 판단에 섞이지 않게 한다 (leakage 금지) | D 제안, C 확인 |
+| 모델 로더 계약 | 2026-11-04 | 버전 디렉터리 → 계약 객체 변환은 C가 모델마다 `src/recommendation/<candidate·ranking·session>/loader.py`의 `load(version_dir, meta, deps)` 하나로 구현하고, D(서빙·오프라인 러너)가 `CURRENT` 버전으로 호출한다 (`src/contracts/model_registry.py`). 의존성(`ModelDeps`)은 config·상품·FeatureStore·SessionEncoder이고, 로드 순서는 session_gru → two_tower → deepfm. 오프라인 평가는 `meta.data.valid_end <= as_of`인 버전만 쓴다 | 가중치 형식은 C가 정하고 D는 형식을 몰라도 모델을 교체할 수 있게 한다. 사용자 피처를 넘겨받은 스토어로만 읽게 해서 오프라인 러너의 as_of 고정이 모델 안에서도 지켜지게 한다 | D 제안, C 확인 |
 
 ## 미결 사항
 

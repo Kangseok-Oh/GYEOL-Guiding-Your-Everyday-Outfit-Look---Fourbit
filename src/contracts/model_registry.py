@@ -12,13 +12,31 @@
   (예: two_tower/v3/ 안에 tower 가중치 + item 임베딩 + FAISS 인덱스).
 - 재학습 트리거(D 모니터)는 RetrainRequest를 models/_retrain/requests/<시각>.json으로 쓰고,
   재학습 job은 `python -m src.pipeline.retrain --request <파일>`로 실행된다.
+
+로더 (버전 디렉터리 → 계약 객체, C 구현 · D 호출):
+- 모델마다 아래 위치에 `load` 함수 하나를 둔다. 시그니처는 TwoTowerLoader 등 Protocol을 따른다.
+      two_tower   → src/recommendation/candidate/loader.py  load(...) -> CandidateGenerator
+      deepfm      → src/recommendation/ranking/loader.py    load(...) -> Ranker
+      session_gru → src/recommendation/session/loader.py    load(...) -> SessionEncoder
+- 서빙·오프라인 러너(D)는 CURRENT 버전 디렉터리와 meta.json, ModelDeps를 넘긴다.
+  호출 순서는 session_gru → two_tower(SessionEncoder 필요) → deepfm.
+- 로더는 CPU에서 동작해야 하고(GPU는 torch.cuda.is_available()일 때만), 학습을 하지 않는다.
+  실시간 행동 피처는 deps.feature_store로만 읽는다. 오프라인 러너는 as_of 이전 이벤트만 담은
+  스토어를 넘기므로, 로더·모델이 Redis나 이벤트 파일을 직접 읽으면 leakage가 생긴다.
+  버전 디렉터리 산출물(학습 기간 데이터로 만든 것)과 users 같은 정적 정보는 직접 읽어도 된다.
+- 오프라인 평가에서 D는 meta.data.valid_end <= as_of인 버전만 로드한다 (test 기간 학습 방지).
 """
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+
+from src.contracts.features import FeatureStore
+from src.contracts.recommendation import CandidateGenerator, Ranker, SessionEncoder
+from src.contracts.schemas import Product
 
 ModelName = Literal["two_tower", "deepfm", "session_gru"]
 
@@ -69,3 +87,27 @@ def parse_version(name: str) -> int:
     if m is None:
         raise ValueError(f"버전 이름 형식은 v<N>이어야 한다: {name!r}")
     return int(m.group(1))
+
+
+@dataclass(frozen=True)
+class ModelDeps:
+    """로더가 받는 실행 시점 의존성 (D가 만든다)."""
+
+    config: dict[str, Any]  # configs/config.yaml 전체
+    products: list[Product]  # 상품 카탈로그 (paths.products)
+    feature_store: FeatureStore  # 온라인 사용자 피처. 오프라인 러너는 as_of 시점 스토어
+    session_encoder: SessionEncoder | None = None  # two_tower 로드 시 session_gru 결과
+
+
+class TwoTowerLoader(Protocol):
+    def __call__(
+        self, version_dir: Path, meta: ModelMeta, deps: ModelDeps
+    ) -> CandidateGenerator: ...
+
+
+class RankerLoader(Protocol):
+    def __call__(self, version_dir: Path, meta: ModelMeta, deps: ModelDeps) -> Ranker: ...
+
+
+class SessionEncoderLoader(Protocol):
+    def __call__(self, version_dir: Path, meta: ModelMeta, deps: ModelDeps) -> SessionEncoder: ...

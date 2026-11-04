@@ -143,7 +143,7 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 | MAB 피드백 `FeedbackSink.observe(events)` (`pipeline.py`) | D ← A/B 러너, API |
 | API 요청·응답 (`api.py`) | D → 전원 |
 | 인기·트렌딩 집계 `popular_items` / `trending_items` (`popularity.py`, 구현은 `src/recommendation/reranking/popularity.py`) | D → C (popular 베이스라인), D (cold start) |
-| 모델 버전 `models/<model>/v<N>/` + `meta.json` + `CURRENT`, 재학습 요청 (`model_registry.py`) | C ↔ D |
+| 모델 버전 `models/<model>/v<N>/` + `meta.json` + `CURRENT`, 로더 `load(version_dir, meta, deps)`, 재학습 요청 (`model_registry.py`) | C ↔ D |
 
 ### 데이터 스키마
 
