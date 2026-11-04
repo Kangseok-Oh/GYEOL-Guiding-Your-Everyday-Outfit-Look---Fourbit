@@ -15,7 +15,63 @@
 
 ## 아키텍처
 
-<!-- TODO: 아키텍처 다이어그램 -->
+목표 구성이다. 모델·검색 엔진이 준비되기 전에는 같은 자리에 stub 구현이 들어가 있다 (`src/serving/stubs.py`).
+
+### 온라인: `docker compose up`
+
+```mermaid
+flowchart LR
+    SIM["시뮬레이터<br/>(6 페르소나)"]
+    DASH["대시보드 :8501<br/>Streamlit"]
+
+    subgraph API["API 서버 :8000 (FastAPI)"]
+        direction TB
+        SEARCH["POST /api/search<br/>CLIP 인코더 → FAISS"]
+        subgraph REC["GET /api/recommend"]
+            direction LR
+            S1["Stage 1<br/>Two-Tower<br/>후보 300개"] --> S2["Stage 2<br/>DeepFM<br/>CTR 예측"] --> S3["Stage 3<br/>Re-ranking<br/>다양성 · MAB · 신규 상품"]
+            GRU["세션 인코더<br/>GRU"] -.->|"단기 관심"| S1
+            COLD["cold start<br/>인기 + 트렌딩"] -.->|"이력 5개 미만"| S3
+        end
+        EVENTS["POST /api/events"]
+    end
+
+    REDIS[("Redis<br/>Feature Store")]
+    MODELS[/"models/<br/>CURRENT 버전"/]
+
+    SIM -->|"검색 · 추천 요청"| API
+    SIM -->|"노출 · 클릭 · 구매"| EVENTS
+    EVENTS -->|"실시간 피처"| REDIS
+    EVENTS -->|"탐색 보상"| S3
+    REDIS -->|"최근 조회 · 세션 클릭"| REC
+    MODELS -.->|"시작 시 로딩"| API
+    DASH -->|"지표 · A/B 결과"| API
+```
+
+### 오프라인: 데이터 · 학습 · Continuous Training
+
+```mermaid
+flowchart LR
+    HM[("H&M 원본<br/>5만 건 샘플")] --> PREP["전처리 · 한국어화"] --> PROD[("products")]
+    PROD --> SIMB["시뮬레이터<br/>배치 생성"] --> EV[("events<br/>100만 건+")]
+    EV --> SPLIT["시간 기반 분할<br/>train / valid / test = 8:1:1"]
+    SPLIT --> TRAIN["학습<br/>Two-Tower · DeepFM · GRU"]
+    PROD --> IDX["CLIP 임베딩<br/>FAISS 인덱스"]
+    TRAIN --> VER[/"models/모델/vN<br/>meta.json · CURRENT"/]
+    IDX --> VER
+    SPLIT --> EVAL["오프라인 평가<br/>as_of 고정 러너 · metrics.py"]
+    VER --> EVAL
+    EV --> MON["CT 모니터<br/>신규 로그 · HitRate"]
+    VER --> MON
+    MON -->|"임계값 초과"| REQ[/"재학습 요청"/] --> TRAIN
+```
+
+| 단계 | 담당 | 위치 |
+|---|---|---|
+| 전처리 · 시뮬레이터 · 분할 · 평가 지표 | A | `src/data/`, `src/simulator/`, `src/evaluation/` |
+| 검색 · A/B 테스트 · 대시보드 | B | `src/search/`, `src/abtest/`, `dashboard/` |
+| Two-Tower · DeepFM · GRU · 피처 · 재학습 | C | `src/recommendation/{candidate,ranking,session}/`, `src/features/`, `src/pipeline/retrain/` |
+| Re-ranking · Feature Store · API · CT 모니터 · Docker | D | `src/recommendation/reranking/`, `src/feature_store/`, `src/serving/`, `src/pipeline/monitor/`, `docker/` |
 
 | 구성 요소 | 기술 |
 |---|---|
