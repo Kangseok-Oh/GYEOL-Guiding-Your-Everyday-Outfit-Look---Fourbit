@@ -76,6 +76,16 @@ uv run --env-file .env python -m src.serving.benchmark --output docs/latency.jso
 - 결과 JSON에 실측 하드웨어 정보(측정한 머신)가 같이 남는다.
 - 벤치마크 전용 사용자(`U990001`, `U990002`)에게 이벤트를 넣으므로 서버 상태가 조금 바뀐다.
 
+### CT 모니터 (재학습 트리거)
+
+모델마다 `CURRENT` 버전이 학습한 데이터 이후 쌓인 이벤트 수와 모니터 지표를 확인하고, 기준을 넘으면 `models/_retrain/requests/<시각>.json`에 재학습 요청을 쓴다. 기준은 `configs/config.yaml`의 `continuous_training`이다.
+
+```bash
+uv run --env-file .env python -m src.pipeline.monitor              # 한 번 확인
+uv run --env-file .env python -m src.pipeline.monitor --every 600  # 600초마다 확인
+uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.18   # 지표 수동 입력
+```
+
 ## 저장소 구조
 
 [AGENTS.md](AGENTS.md) 3장 참고.

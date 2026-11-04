@@ -1,0 +1,45 @@
+"""CT 모니터 실행.
+
+    uv run --env-file .env python -m src.pipeline.monitor                 # 한 번 확인
+    uv run --env-file .env python -m src.pipeline.monitor --every 600     # 600초마다 확인
+    uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.18
+
+--metric은 지표 계산(A의 src/evaluation/metrics.py) 연결 전 수동 확인용이다.
+"""
+
+import argparse
+import logging
+import sys
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from src.common.config import get_config
+from src.common.log import setup_logging
+from src.pipeline.monitor.trigger import RetrainTrigger, parse_metrics
+
+logger = logging.getLogger(__name__)
+
+KST = ZoneInfo("Asia/Seoul")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="CT 모니터: 성능 저하·신규 로그 확인 후 재학습 요청"
+    )
+    parser.add_argument("--every", type=float, help="반복 간격(초). 생략하면 한 번만 확인")
+    parser.add_argument("--metric", action="append", default=[], help="지표 이름=값 (여러 번 가능)")
+    args = parser.parse_args(argv)
+    setup_logging()
+
+    trigger = RetrainTrigger.from_config(get_config())
+    metrics = parse_metrics(args.metric)
+    while True:
+        trigger.check(datetime.now(KST), metrics)
+        if args.every is None:
+            return 0
+        time.sleep(args.every)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
