@@ -1,6 +1,7 @@
 """서빙 구성 요소 조립. 실제 모델이 준비되면 이 파일에서 stub을 교체한다.
 
-교체 예: StubSearchEngine → B의 CLIP 검색, StubCandidateGenerator → C의 Two-Tower,
+Two-Tower·DeepFM·세션 GRU는 models/<model>/CURRENT 버전이 있으면 자동으로 로드한다
+(src/serving/models.py). 그 밖의 교체 예: StubSearchEngine → B의 CLIP 검색,
 StubPopularRecommender → C의 인기도 베이스라인, StubFeatureUpdater → C의 src/features/ 구현.
 
 추천 전략은 이름으로 고른다 (전략 패턴). API는 config의 recommendation.strategy를 쓰고,
@@ -18,6 +19,7 @@ import pandas as pd
 
 from src.common.config import get_path
 from src.contracts.features import FeatureStore
+from src.contracts.model_registry import ModelDeps
 from src.contracts.pipeline import FeedbackSink, Recommender
 from src.contracts.search import SearchEngine
 from src.feature_store.memory import InMemoryFeatureStore
@@ -25,6 +27,14 @@ from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.recommendation.reranking.mab import MabExplorer
 from src.recommendation.reranking.simple import SimpleReRanker
 from src.serving.catalog import Catalog, load_catalog
+from src.serving.models import (
+    Fallbacks,
+    ModelSet,
+    SwappableGenerator,
+    SwappableRanker,
+    SwappableSessionEncoder,
+    load_users,
+)
 from src.serving.recommender import StagedRecommender
 from src.serving.stubs import (
     StubCandidateGenerator,
@@ -52,6 +62,7 @@ class Services:
     search_engine: SearchEngine
     feature_store: FeatureStore
     feedback_sink: FeedbackSink  # MAB 보상. POST /api/events와 A/B 러너가 이벤트를 넘긴다
+    models: ModelSet  # CURRENT 버전 모델 (없는 모델은 stub)
     recommenders: Mapping[str, Recommender]
     default_strategy: str
 
@@ -105,15 +116,31 @@ def build_services(
     clock: Callable[[], datetime] = now_kst,
     feature_store: FeatureStore | None = None,
     events: pd.DataFrame | None = None,
+    models_as_of: datetime | None = None,
 ) -> Services:
     """feature_store를 주지 않으면 메모리 FeatureStore를 쓴다.
 
     API는 src/feature_store/factory.py의 build_feature_store로 골라서 넘긴다.
     events는 인기·트렌딩 집계용 로그다. 주지 않으면 paths.events를 읽는다 (build_cold_start).
+    models_as_of를 주면(오프라인 러너) 모델을 한 번만 로드하고 그 시각 이후 데이터로 학습한 버전을
+    거부한다.
     """
     catalog = load_catalog(config)
     store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
-    generator = StubCandidateGenerator(catalog)
+    models = ModelSet(
+        models_dir=get_path("models_dir", config),
+        deps=ModelDeps(
+            config=config, products=catalog.all(), users=load_users(config), feature_store=store
+        ),  # fmt: skip
+        fallbacks=Fallbacks(
+            session_encoder=StubSessionEncoder(catalog),
+            generator=StubCandidateGenerator(catalog),
+            ranker=StubRanker(),
+        ),
+        as_of=models_as_of,
+    )
+    logger.info("추천 모델 버전 (None은 stub): %s", models.versions())
+    generator = SwappableGenerator(models)
     candidate_n = int(config["recommendation"]["candidate_n"])
     explorer = MabExplorer.from_config(config)
 
@@ -122,9 +149,9 @@ def build_services(
             catalog=catalog,
             feature_store=store,
             generator=generator,
-            ranker=StubRanker(),
+            ranker=SwappableRanker(models),
             reranker=SimpleReRanker.from_config(config, explorer, clock),
-            session_encoder=StubSessionEncoder(catalog),
+            session_encoder=SwappableSessionEncoder(models),
             cold_start=build_cold_start(config, catalog, clock, events),
             candidate_n=candidate_n,
             clock=clock,
@@ -137,6 +164,7 @@ def build_services(
         search_engine=StubSearchEngine(catalog),
         feature_store=store,
         feedback_sink=explorer,
+        models=models,
         recommenders={s.name: s for s in strategies},
         default_strategy=str(config["recommendation"]["strategy"]),
     )
