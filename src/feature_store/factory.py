@@ -7,8 +7,10 @@ import redis
 
 from src.common.settings import Settings
 from src.contracts.features import FeatureStore, FeatureUpdater
+from src.feature_store.mab_stats import RedisArmStatsStore
 from src.feature_store.memory import InMemoryFeatureStore
 from src.feature_store.redis_store import RedisFeatureStore
+from src.recommendation.reranking.mab import ArmStatsStore
 
 logger = logging.getLogger(__name__)
 
@@ -41,3 +43,10 @@ def build_feature_store(
         )
         return InMemoryFeatureStore(updater), "memory"
     return RedisFeatureStore(client, updater), "redis"
+
+
+def build_mab_stats(settings: Settings, backend: Backend) -> ArmStatsStore | None:
+    """FeatureStore가 Redis면 MAB 통계도 같은 Redis에 둔다. 메모리 백엔드면 None (메모리에만)."""
+    if backend != "redis":
+        return None
+    return RedisArmStatsStore(redis.Redis(host=settings.redis_host, port=settings.redis_port))
