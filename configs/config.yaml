@@ -14,6 +14,7 @@ paths:
   splits_dir: data/splits      # train/valid/test parquet
   models_dir: models           # models/<model>/v<N>/ + meta.json
   index_dir: models/faiss
+  search_testset: data/processed/search_testset.parquet   # B 검색 평가 테스트셋 (python -m src.search.testset)
   reports_dir: docs
 
 data:
@@ -40,6 +41,14 @@ search:
   text_max_length: 64          # (팀) SigLIP 텍스트 최대 토큰 수 (학습 설정과 같게)
   product_text_weight: 0.5     # (TBD) 상품 벡터 = 텍스트×w + 이미지×(1-w)
   hybrid_text_weight: 0.5      # (TBD) 하이브리드 쿼리 = 텍스트×w + 이미지×(1-w)
+  testset:                     # (팀) decisions.md "검색 테스트셋"
+    valid_ratio: 0.5           # 정답 조건 단위로 valid(튜닝)/test(최종 보고) 분할
+    min_relevant: 1
+    max_relevant_ratio: 0.05   # 정답이 카탈로그의 5%를 넘는 너무 넓은 검색어는 제외
+    n_attribute: 300
+    n_paraphrase: 300
+    n_image: 200
+    n_hybrid: 200
 
 recommendation:
   default_top_n: 10            # (명세)
