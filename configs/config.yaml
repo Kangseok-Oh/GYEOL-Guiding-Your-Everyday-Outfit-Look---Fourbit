@@ -14,6 +14,7 @@ paths:
   splits_dir: data/splits      # train/valid/test parquet
   models_dir: models           # models/<model>/v<N>/ + meta.json
   index_dir: models/faiss
+  search_testset: data/processed/search_testset.parquet   # B 검색 평가 테스트셋 (python -m src.search.testset)
   reports_dir: docs
 
 data:
@@ -29,11 +30,25 @@ data:
 
 search:
   default_k: 10                # (명세)
-  clip_model: null             # (TBD) 한국어 지원 CLIP 후보 비교 후 결정
+  clip_model: google/siglip-base-patch16-256-multilingual  # decisions.md "한국어 CLIP 모델"
   index_type: ivf_pq           # (명세) ivf_pq | hnsw
   nprobe: 16                   # (TBD) 튜닝 대상
   hnsw_ef_search: 64           # (TBD) 튜닝 대상
+  hnsw_m: 32                   # (TBD) HNSW 이웃 수
+  ivf_nlist: 256               # (TBD) IVF 클러스터 수. 벡터가 nlist×39개 미만이면 flat으로 대신함
+  pq_m: 64                     # (TBD) PQ 서브벡터 수. 임베딩 차원(768)의 약수
   image_batch_size: 32         # (명세 권장)
+  text_max_length: 64          # (팀) SigLIP 텍스트 최대 토큰 수 (학습 설정과 같게)
+  product_text_weight: 0.5     # (TBD) 상품 벡터 = 텍스트×w + 이미지×(1-w)
+  hybrid_text_weight: 0.5      # (TBD) 하이브리드 쿼리 = 텍스트×w + 이미지×(1-w)
+  testset:                     # (팀) decisions.md "검색 테스트셋"
+    valid_ratio: 0.5           # 정답 조건 단위로 valid(튜닝)/test(최종 보고) 분할
+    min_relevant: 1
+    max_relevant_ratio: 0.05   # 정답이 카탈로그의 5%를 넘는 너무 넓은 검색어는 제외
+    n_attribute: 300
+    n_paraphrase: 300
+    n_image: 200
+    n_hybrid: 200
 
 recommendation:
   default_top_n: 10            # (명세)
@@ -46,6 +61,12 @@ recommendation:
     cold_start_min_events: 5       # (명세) 이력 5개 미만은 인기+트렌딩
     new_item_days: 7               # (명세) 등록 7일 이내 노출 보장
   strategy: full_pipeline      # (명세) config로 전략 교체
+  popularity:                  # (팀) 인기·트렌딩 집계. cold start 폴백(D)과 popular 베이스라인(C) 공용
+    event_weights: {view: 1.0, cart: 3.0, purchase: 5.0}   # (TBD) impression·search는 집계 제외
+    popular_window_days: 7       # (TBD) 인기: as_of 이전 N일 가중 합
+    trending_recent_days: 1      # (TBD) 트렌딩: 최근 구간
+    trending_baseline_days: 7    # (TBD) 트렌딩: 비교 구간 (최근 구간 바로 앞)
+    trending_min_score: 5.0      # (TBD) 최근 구간 가중 합이 이보다 작으면 트렌딩 제외
 
 evaluation:
   search_k: 10                 # (명세)

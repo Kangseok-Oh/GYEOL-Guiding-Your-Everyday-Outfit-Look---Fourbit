@@ -15,7 +15,63 @@
 
 ## 아키텍처
 
-<!-- TODO: 아키텍처 다이어그램 -->
+목표 구성이다. 모델·검색 엔진이 준비되기 전에는 같은 자리에 stub 구현이 들어가 있다 (`src/serving/stubs.py`).
+
+### 온라인: `docker compose up`
+
+```mermaid
+flowchart LR
+    SIM["시뮬레이터<br/>(6 페르소나)"]
+    DASH["대시보드 :8501<br/>Streamlit"]
+
+    subgraph API["API 서버 :8000 (FastAPI)"]
+        direction TB
+        SEARCH["POST /api/search<br/>CLIP 인코더 → FAISS"]
+        subgraph REC["GET /api/recommend"]
+            direction LR
+            S1["Stage 1<br/>Two-Tower<br/>후보 300개"] --> S2["Stage 2<br/>DeepFM<br/>CTR 예측"] --> S3["Stage 3<br/>Re-ranking<br/>다양성 · MAB · 신규 상품"]
+            GRU["세션 인코더<br/>GRU"] -.->|"단기 관심"| S1
+            COLD["cold start<br/>인기 + 트렌딩"] -.->|"이력 5개 미만"| S3
+        end
+        EVENTS["POST /api/events"]
+    end
+
+    REDIS[("Redis<br/>Feature Store")]
+    MODELS[/"models/<br/>CURRENT 버전"/]
+
+    SIM -->|"검색 · 추천 요청"| API
+    SIM -->|"노출 · 클릭 · 구매"| EVENTS
+    EVENTS -->|"실시간 피처"| REDIS
+    EVENTS -->|"탐색 보상"| S3
+    REDIS -->|"최근 조회 · 세션 클릭"| REC
+    MODELS -.->|"시작 시 로딩"| API
+    DASH -->|"지표 · A/B 결과"| API
+```
+
+### 오프라인: 데이터 · 학습 · Continuous Training
+
+```mermaid
+flowchart LR
+    HM[("H&M 원본<br/>5만 건 샘플")] --> PREP["전처리 · 한국어화"] --> PROD[("products")]
+    PROD --> SIMB["시뮬레이터<br/>배치 생성"] --> EV[("events<br/>100만 건+")]
+    EV --> SPLIT["시간 기반 분할<br/>train / valid / test = 8:1:1"]
+    SPLIT --> TRAIN["학습<br/>Two-Tower · DeepFM · GRU"]
+    PROD --> IDX["CLIP 임베딩<br/>FAISS 인덱스"]
+    TRAIN --> VER[/"models/모델/vN<br/>meta.json · CURRENT"/]
+    IDX --> VER
+    SPLIT --> EVAL["오프라인 평가<br/>as_of 고정 러너 · metrics.py"]
+    VER --> EVAL
+    EV --> MON["CT 모니터<br/>신규 로그 · HitRate"]
+    VER --> MON
+    MON -->|"임계값 초과"| REQ[/"재학습 요청"/] --> TRAIN
+```
+
+| 단계 | 담당 | 위치 |
+|---|---|---|
+| 전처리 · 시뮬레이터 · 분할 · 평가 지표 | A | `src/data/`, `src/simulator/`, `src/evaluation/` |
+| 검색 · A/B 테스트 · 대시보드 | B | `src/search/`, `src/abtest/`, `dashboard/` |
+| Two-Tower · DeepFM · GRU · 피처 · 재학습 | C | `src/recommendation/{candidate,ranking,session}/`, `src/features/`, `src/pipeline/retrain/` |
+| Re-ranking · Feature Store · API · CT 모니터 · Docker | D | `src/recommendation/reranking/`, `src/feature_store/`, `src/serving/`, `src/pipeline/monitor/`, `docker/` |
 
 | 구성 요소 | 기술 |
 |---|---|
@@ -55,15 +111,47 @@ uv run --env-file .env uvicorn src.serving.app:app --reload     # API  http://lo
 uv run --env-file .env streamlit run dashboard/app.py           # 대시보드 http://localhost:8501
 ```
 
+### 검색 인덱스와 CLIP 가중치
+
+검색 인덱스(`models/faiss/`)가 있으면 API가 CLIP 검색을 쓰고, 없으면 stub 검색으로 뜬다. 인덱스를 빌드할 때 CLIP 가중치를 Hugging Face에서 받아 `.env`의 `HF_HOME`(`models/hf/`)에 저장한다. 저장소 루트에서 실행한다.
+
+```bash
+uv run --env-file .env python -m src.search.build    # 가중치 받기(처음 1회, 약 1.4GB) + 인덱스 빌드
+```
+
+- Docker 컨테이너는 `models/hf/`를 읽기 전용으로 쓰고 Hugging Face에 접속하지 않는다 (`HF_HUB_OFFLINE=1`). `--env-file .env` 없이 빌드하면 가중치가 `~/.cache/huggingface`에 저장돼 컨테이너가 찾지 못하고 시작에 실패한다.
+- macOS에서는 torch와 faiss의 OpenMP 런타임이 충돌한다. 로컬에서 검색 코드를 실행·테스트할 때 `KMP_DUPLICATE_LIB_OK=TRUE OMP_NUM_THREADS=1`을 앞에 붙인다 (Linux·Docker는 영향 없음).
+
 ### Docker로 전체 실행
 
 ```bash
 docker compose up --build    # Redis + API(:8000) + 대시보드(:8501)
 ```
 
-- `data/`, `models/`, `configs/`는 이미지에 넣지 않고 읽기 전용 볼륨으로 마운트한다.
+- `data/`, `models/`, `configs/`는 이미지에 넣지 않고 읽기 전용 볼륨으로 마운트한다. CLIP 가중치도 `models/hf/`에서 읽는다 (위 절).
 - `.env`가 없으면 기본값으로 실행된다. compose 안에서 `REDIS_HOST`는 항상 `redis`다.
 - 이미지는 `docker/Dockerfile` 하나에서 `api`, `dashboard` target으로 나뉜다.
+
+### 응답 시간 측정
+
+서버를 띄운 상태에서 명세 조건(warm-up 10회 후 100회 호출의 p95)으로 검색·추천 API, 후보 추출, 피처 조회를 잰다. 예산은 `configs/config.yaml`의 `latency.budgets_ms`이고, 하나라도 넘으면 종료 코드 1이다.
+
+```bash
+uv run --env-file .env python -m src.serving.benchmark --output docs/latency.json
+```
+
+- 결과 JSON에 실측 하드웨어 정보(측정한 머신)가 같이 남는다.
+- 벤치마크 전용 사용자(`U990001`, `U990002`)에게 이벤트를 넣으므로 서버 상태가 조금 바뀐다.
+
+### CT 모니터 (재학습 트리거)
+
+모델마다 `CURRENT` 버전이 학습한 데이터 이후 쌓인 이벤트 수와 모니터 지표를 확인하고, 기준을 넘으면 `models/_retrain/requests/<시각>.json`에 재학습 요청을 쓴다. 기준은 `configs/config.yaml`의 `continuous_training`이다.
+
+```bash
+uv run --env-file .env python -m src.pipeline.monitor              # 한 번 확인
+uv run --env-file .env python -m src.pipeline.monitor --every 600  # 600초마다 확인
+uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.18   # 지표 수동 입력
+```
 
 ## 저장소 구조
 

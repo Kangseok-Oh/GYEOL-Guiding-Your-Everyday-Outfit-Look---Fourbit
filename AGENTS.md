@@ -79,6 +79,7 @@
 | 환경 관리 | uv | 0.12 |
 | 딥러닝 | torch | 2.14 (CPU 인덱스 기본) |
 | CLIP | transformers | 5.18 (한국어 CLIP 호환 문제 시 4.x로 고정) |
+| 토크나이저 | sentencepiece | 0.2 (SigLIP 다국어 모델용, decisions.md "한국어 CLIP 모델") |
 | 벡터 검색 | faiss-cpu | 1.15 |
 | API | fastapi / uvicorn / pydantic / python-multipart | 0.142 / 0.54 / 2.13 / 0.0.32 |
 | 대시보드 | streamlit / plotly | 1.65 / 7.1 |
@@ -141,7 +142,8 @@ docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용
 | 추천 전략·오프라인 러너 `Recommender.recommend(user_id, n, as_of)` (`pipeline.py`) | C·D → A, B |
 | MAB 피드백 `FeedbackSink.observe(events)` (`pipeline.py`) | D ← A/B 러너, API |
 | API 요청·응답 (`api.py`) | D → 전원 |
-| 모델 버전 `models/<model>/v<N>/` + `meta.json` + `CURRENT`, 재학습 요청 (`model_registry.py`) | C ↔ D |
+| 인기·트렌딩 집계 `popular_items` / `trending_items` (`popularity.py`, 구현은 `src/recommendation/reranking/popularity.py`) | D → C (popular 베이스라인), D (cold start) |
+| 모델 버전 `models/<model>/v<N>/` + `meta.json` + `CURRENT`, 로더 `load(version_dir, meta, deps)`, 재학습 요청 (`model_registry.py`) | C ↔ D |
 
 ### 데이터 스키마
 
@@ -206,7 +208,8 @@ gh pr checks <PR 번호> --watch
 | 다른 역할의 모듈 | 그 모듈 소유자 |
 | API 응답 규격 (7장) | B, D |
 
-- 승인자는 CODEOWNERS로 자동 지정된다. 자기 모듈만 바꾼 PR에는 리뷰 요청이 가지 않는다.
+- **경계 PR은 작성자가 승인자를 직접 리뷰어로 지정한다** (`gh pr create --reviewer <아이디>` 또는 `gh pr edit <번호> --add-reviewer <아이디>`). 저장소 플랜(비공개 + Free) 제약으로 CODEOWNERS 자동 지정이 동작하지 않는다. 리뷰어를 지정해야 디스코드 알림도 간다.
+- 승인자 아이디는 `.github/CODEOWNERS`에서 찾는다. 자기 모듈만 바꾼 PR은 리뷰어를 지정하지 않는다.
 - 저장소 관리자도 같은 기준을 따른다.
 
 ### 최종 교차 검증 (W9, 12/5 코드 동결 전)
@@ -277,10 +280,10 @@ feat(contracts)!: Event에 position 필드 추가
 
 | 결정의 종류 | 기록 위치 |
 |---|---|
-| 기록 기준에 해당하는 모든 결정 | `docs/decisions.md`에 한 줄 (무엇을, 왜, 담당) |
+| 기록 기준에 해당하는 모든 결정 | `docs/decisions.md` **자기 역할 구역**의 맨 아래에 한 줄 (무엇을, 왜, 담당) |
 | 모듈 사이에 함수·데이터를 주고받는 결정 | `src/contracts/`에 타입·시그니처로 (경계 PR, 관련 역할 승인) |
 | 담당·소유가 바뀌는 결정 | AGENTS.md 2장 표와 `.github/CODEOWNERS` |
-| 아직 결론이 나지 않은 것 | `docs/decisions.md`의 "미결 사항"에 담당자와 함께 |
+| 아직 결론이 나지 않은 것 | `docs/decisions.md` "미결 사항"의 자기 역할 구역에 담당자와 함께 |
 
 - 팀원은 작업 전에 `git pull`로 최신 결정을 받는다.
 - 노션 등에 정리한 내용도 결론은 위 위치에 옮기고, 노션에는 저장소 링크를 남긴다.

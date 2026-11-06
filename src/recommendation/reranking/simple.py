@@ -1,19 +1,17 @@
 """규칙 기반 ReRanker v0 (명세 Stage 3 중 다양성·탐색 슬롯·신규 상품).
 
 - 다양성: 같은 category_l2가 max_same_category_streak개를 넘게 연속으로 나오지 않는다
-- 탐색 슬롯: 마지막 exploration_slots개를 상위 목록 밖 후보에서 무작위로 채운다 (MAB는 추후)
+- 탐색 슬롯: 마지막 exploration_slots개를 상위 목록 밖 후보에서 MAB가 고른다 (mab.py)
 - 신규 상품: 등록 new_item_days일 이내 상품이 없으면 하나를 끼워 넣는다
-- cold start(이력 5개 미만 폴백)는 추후 FeatureStore와 연결해 추가한다
+- cold start(이력 5개 미만): cold_start.py가 만든 폴백 목록에도 같은 규칙을 적용한다
 """
 
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
-import numpy as np
-
-from src.common.seed import derive_seed
 from src.contracts.recommendation import Reason, RecommendedItem, ScoredItem
+from src.recommendation.reranking.mab import MabExplorer
 
 
 class SimpleReRanker:
@@ -22,20 +20,25 @@ class SimpleReRanker:
         max_same_category_streak: int,
         exploration_slots: int,
         new_item_days: int,
+        explorer: MabExplorer,
         clock: Callable[[], datetime],
     ) -> None:
         self._max_streak = max_same_category_streak
         self._n_explore = exploration_slots
         self._new_item_age = timedelta(days=new_item_days)
+        self._explorer = explorer
         self._clock = clock
 
     @classmethod
-    def from_config(cls, config: dict[str, Any], clock: Callable[[], datetime]) -> "SimpleReRanker":
+    def from_config(
+        cls, config: dict[str, Any], explorer: MabExplorer, clock: Callable[[], datetime]
+    ) -> "SimpleReRanker":
         rr = config["recommendation"]["reranking"]
         return cls(
             max_same_category_streak=int(rr["max_same_category_streak"]),
             exploration_slots=int(min(rr["exploration_slots"])),
             new_item_days=int(rr["new_item_days"]),
+            explorer=explorer,
             clock=clock,
         )
 
@@ -52,9 +55,7 @@ class SimpleReRanker:
             reasons[new_id] = Reason.NEW_ITEM
 
         rest = [s for s in pool if s.product_id not in reasons]
-        rng = np.random.default_rng(derive_seed(f"rerank:{user_id}"))
-        shuffled = [rest[i] for i in rng.permutation(len(rest))]
-        explored = self._diverse_pick(shuffled, n_explore, prefix=picked)
+        explored = self._explorer.pick(user_id, rest, n_explore, picked, self._breaks_streak)
 
         items = [
             RecommendedItem(

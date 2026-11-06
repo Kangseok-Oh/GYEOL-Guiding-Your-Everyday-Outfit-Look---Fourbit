@@ -8,8 +8,10 @@ from pydantic import ValidationError
 from src.common.config import get_config
 from src.contracts.features import OnlineUserFeatures
 from src.contracts.model_registry import (
+    ModelDeps,
     ModelMeta,
     RetrainRequest,
+    SessionEncoderLoader,
     TrainingData,
     parse_version,
     version_dir,
@@ -20,7 +22,10 @@ from src.contracts.pipeline import (
     STRATEGY_TWO_TOWER_ONLY,
     RecommendationResult,
 )
-from src.contracts.recommendation import SessionState
+from src.contracts.recommendation import SessionEncoder, SessionState
+from src.feature_store.memory import InMemoryFeatureStore
+from src.serving.catalog import load_catalog
+from src.serving.stubs import StubFeatureUpdater, StubSessionEncoder
 
 KST = ZoneInfo("Asia/Seoul")
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=KST)
@@ -67,3 +72,29 @@ def test_recommendation_result_latency_defaults_to_zero() -> None:
     r = RecommendationResult(user_id="U1", strategy="popular", items=[], session=SessionState())
     assert r.latency.total_ms == 0.0
     assert r.trace is None
+
+
+def test_loader_receives_version_dir_meta_and_deps(tmp_path: Path) -> None:
+    catalog = load_catalog(get_config())
+    deps = ModelDeps(
+        config=get_config(),
+        products=catalog.all(),
+        users=[],
+        feature_store=InMemoryFeatureStore(StubFeatureUpdater()),
+    )
+    meta = ModelMeta(
+        model="session_gru",
+        version=1,
+        created_at=NOW,
+        data=TrainingData(train_end=NOW, valid_end=NOW, n_events=0),
+        metrics={},
+        params={},
+    )
+
+    def load(version_dir: Path, meta: ModelMeta, deps: ModelDeps) -> SessionEncoder:
+        assert version_dir.name == f"v{meta.version}"
+        return StubSessionEncoder(catalog)
+
+    loader: SessionEncoderLoader = load
+    encoder = loader(version_dir(tmp_path, "session_gru", 1), meta, deps)
+    assert encoder.interest([]) is None

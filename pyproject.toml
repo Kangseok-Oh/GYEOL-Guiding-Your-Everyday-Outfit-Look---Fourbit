@@ -8,6 +8,7 @@ dependencies = [
     # 딥러닝 · CLIP · 벡터 검색
     "torch==2.14.*",
     "transformers==5.18.*",
+    "sentencepiece==0.2.*",
     "faiss-cpu==1.15.*",
     # API
     "fastapi==0.142.*",
