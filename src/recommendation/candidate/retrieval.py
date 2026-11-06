@@ -23,6 +23,8 @@ class InMemoryCandidateGenerator:
 
     Both towers are detached CPU snapshots. Rebuild this component after changing
     weights, mappings, or the catalog so user/item vectors remain consistent.
+    Optional precomputed item_vectors must match the full item table, including
+    row order and dtype; the catalog subset is selected once during construction.
     SessionState is accepted but unused: session fusion is still undecided.
     This is an ID-only baseline, not a production loader or session-aware model.
     """
@@ -33,6 +35,8 @@ class InMemoryCandidateGenerator:
         user_id_to_index: Mapping[str, int],
         product_id_to_index: Mapping[str, int],
         catalog: Iterable[Product],
+        *,
+        item_vectors: Tensor | None = None,
     ) -> None:
         self._user_id_to_index = dict(user_id_to_index)
         product_indices = dict(product_id_to_index)
@@ -47,7 +51,16 @@ class InMemoryCandidateGenerator:
             [product_indices[pid] for pid in self._product_ids], dtype=torch.long
         )
         self._user_vectors = model.user_embedding.weight.detach().cpu().clone()
-        self._item_vectors = model.item_embedding.weight.detach().cpu()[item_indices].clone()
+        vectors = model.item_embedding.weight.detach().cpu()
+        if item_vectors is not None:
+            if (
+                item_vectors.shape != vectors.shape
+                or item_vectors.dtype != vectors.dtype
+                or not torch.equal(item_vectors.detach().cpu(), vectors)
+            ):
+                raise ValueError("Precomputed item vectors must match the model item table.")
+            vectors = item_vectors.detach().cpu()
+        self._item_vectors = vectors[item_indices].clone()
         if (
             not torch.isfinite(self._user_vectors).all()
             or not torch.isfinite(self._item_vectors).all()
