@@ -58,8 +58,9 @@ class OfflineRunner:
         store = InMemoryFeatureStore(updater or StubFeatureUpdater())
         store.ingest(events_from_frame(past))
         services = build_services(
-            config, clock=lambda: as_of, feature_store=store, events=past, models_as_of=as_of
-        )
+            config, clock=lambda: as_of, feature_store=store, events=past, models_as_of=as_of,
+            with_search=False,
+        )  # fmt: skip
         return cls(services, as_of)
 
     @property

@@ -36,6 +36,7 @@
 |---|---|---|---|---|
 | 한국어 CLIP 모델 | 2026-10-31 | `search.clip_model`은 `google/siglip-base-patch16-256-multilingual`(임베딩 768차원)로 하고, 토크나이저에 필요한 `sentencepiece`를 의존성에 추가 | 공개 패션 상품 2,000개와 한국어 쿼리 300개로 후보 5개를 CPU에서 비교한 결과 한국어 텍스트 MRR 0.664, NDCG@10 0.631로 가장 높았고 seed를 바꿔 4번 돌려도 순위가 같았다. Bingsu large는 CPU에서 너무 느려 제외. H&M 샘플이 나오면 재확인 | B |
 | 검색 벡터 구성 | 2026-11-04 | 상품마다 텍스트(색상·상품명·카테고리)와 이미지 임베딩을 `search.product_text_weight`로 섞은 벡터 하나를 FAISS 인덱스 하나에 넣는다. 쿼리도 텍스트·이미지 벡터를 `search.hybrid_text_weight`로 섞어 한 번만 조회한다. 이미지가 없는 상품은 텍스트 벡터만 쓴다 | 인덱스를 둘로 나누면 하이브리드 검색이 두 번 조회하고 점수를 다시 합쳐야 해서 느려진다 (이미지 쿼리 p95가 이미 200ms에 가깝다). 가중치는 검색 테스트셋으로 튜닝한다 | B |
+| 검색 테스트셋 | 2026-11-05 | 검색 평가 정답은 규칙으로 정한다. 색상·카테고리 조건이 맞는 카탈로그 상품을 모두 정답으로 보고, 검색어는 속성 그대로(attribute)·동의어로 바꾼 것(paraphrase)·사람이 쓴 상황 검색어(natural)·변형한 상품 사진(image)·사진+다른 색상(hybrid) 5종류로 만든다. 정답 조건 단위로 valid/test를 반씩 나눠 튜닝은 valid, 보고는 test로 한다. 정답이 카탈로그의 5%를 넘는 검색어는 뺀다 (`search.testset`) | 사람이 상품마다 정답을 고르면 빠진 정답 때문에 점수가 낮게 나오고, 카탈로그가 바뀔 때마다 다시 골라야 한다. paraphrase는 단어가 겹치지 않아 BM25와 CLIP의 차이를 볼 수 있다. 너무 넓은 검색어는 아무 결과나 맞아 변별력이 없다 | B |
 
 ### C 추천 모델
 
@@ -55,6 +56,7 @@
 | 모델 로더 계약 | 2026-11-04 | 버전 디렉터리 → 계약 객체 변환은 C가 모델마다 `src/recommendation/<candidate·ranking·session>/loader.py`의 `load(version_dir, meta, deps)` 하나로 구현하고, D(서빙·오프라인 러너)가 `CURRENT` 버전으로 호출한다 (`src/contracts/model_registry.py`). 의존성(`ModelDeps`)은 config·상품·사용자 프로필·FeatureStore·SessionEncoder이고, 로드 순서는 session_gru → two_tower → deepfm. 오프라인 평가는 `meta.data.valid_end <= as_of`인 버전만 쓴다 | 가중치 형식은 C가 정하고 D는 형식을 몰라도 모델을 교체할 수 있게 한다. 사용자 피처를 넘겨받은 스토어로만 읽게 해서 오프라인 러너의 as_of 고정이 모델 안에서도 지켜지게 한다 | D 제안, C 확인 |
 | CT 재학습 트리거 기준 | 2026-11-04 | 신규 로그는 모델마다 `CURRENT` 버전의 학습 데이터 끝(`meta.data.valid_end`) 이후(`>=`) `paths.events` 이벤트 수로 센다. `retrain_new_log_threshold` 이상이거나 모니터 지표가 임계값 **미만**(같으면 목표 달성)이면 `RetrainRequest`를 쓴다. 성능 저하가 있으면 reason은 `metric_drop`. 현재 버전 생성 이후의 요청이 남아 있으면 다시 쓰지 않고, `CURRENT`가 없는 모델(첫 학습 전)은 건너뛴다 | 모델이 실제로 학습한 데이터 기준으로 세야 재학습 후 카운트가 자연스럽게 0부터 다시 시작한다. 재학습 job이 처리하기 전 같은 요청이 쌓이지 않게 한다 | D |
 | 모델 교체 방식 | 2026-11-04 | API는 요청마다 `models/<model>/CURRENT` 내용을 확인해 바뀐 모델과 그 의존 모델(session_gru → two_tower)만 다시 로드한다. 다시 로드에 실패하면 이전 버전을 계속 쓰고, 시작할 때 로드에 실패하면 서버가 뜨지 않는다. `CURRENT`나 로더 모듈이 없는 모델은 모델별로 stub을 쓴다. 오프라인 러너는 한 번만 로드하고 `meta.data.valid_end > as_of`인 버전을 거부한다 | 재학습 job이 `CURRENT`만 바꾸면 재시작 없이 새 모델이 서빙된다 (확인 비용 요청당 약 0.03ms). 깨진 모델 파일로 stub이 조용히 서빙되는 일을 막는다. 모델이 하나씩 준비돼도 바로 통합할 수 있다 | D |
+| 검색 엔진 연결 | 2026-11-05 | API는 `paths.index_dir`에 `products.faiss`가 있으면 B의 `load_search_engine`으로 CLIP 검색을 쓰고, 없으면 경고 후 stub 검색을 쓴다. 인덱스가 있는데 파일이 빠졌거나, 만든 모델이 `search.clip_model`과 다르거나, 카탈로그에 없는 상품이 들어 있으면 서버가 뜨지 않는다. 오프라인 러너는 검색 엔진을 로드하지 않는다 | 상품 데이터·인덱스가 준비되기 전에도 서버를 띄우되, 깨진 인덱스로 stub이 조용히 서빙되거나 검색 결과 상품을 카탈로그에서 못 찾는 일을 막는다. 추천 평가에 CLIP 모델 로딩 시간을 쓰지 않는다 | D |
 | CLIP 가중치 위치 | 2026-11-05 | Hugging Face 가중치 캐시는 `HF_HOME=models/hf`(`.env`)로 두고, 검색 인덱스 빌드(`src.search.build`)가 받은 가중치를 그대로 쓴다. Docker는 `models/`를 읽기 전용으로 마운트하고 `HF_HUB_OFFLINE=1`로 실행 중 다운로드를 막는다. 이미지에는 넣지 않는다 | 가중치는 빌드 시점에 받아 볼륨으로 넣는다는 규칙(AGENTS.md 5장)을 지킨다. 인덱스와 가중치가 같은 `models/` 아래 있어 함께 옮겨진다. 이미지 크기(현재 2.7GB)에 1.4GB를 더하지 않는다 | D |
 
 ## 미결 사항
