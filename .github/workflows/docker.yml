@@ -41,6 +41,8 @@ jobs:
 
       - name: 전체 기동 후 헬스체크
         run: |
+          # 컨테이너 사용자(uid 1000)가 실시간 이벤트 로그를 쓸 수 있게 한다 (러너 사용자 uid는 1001)
+          mkdir -p data/live && chmod 777 data/live
           docker compose up -d --wait --wait-timeout 120
           curl -fsS http://localhost:8000/health
           curl -fsS http://localhost:8501/_stcore/health

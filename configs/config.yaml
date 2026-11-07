@@ -11,6 +11,7 @@ paths:
   products: data/processed/products.parquet    # src/contracts/schemas.py Product
   users: data/processed/users.parquet          # User
   events: data/processed/events.parquet        # Event (시뮬레이터 배치 출력)
+  live_events: data/live/events.jsonl          # Event (POST /api/events로 받은 실시간 이벤트, 한 줄에 하나)
   splits_dir: data/splits      # train/valid/test parquet
   models_dir: models           # models/<model>/v<N>/ + meta.json
   index_dir: models/faiss
