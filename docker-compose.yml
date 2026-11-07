@@ -19,6 +19,8 @@ x-app: &app
   volumes:
     - ./configs:/app/configs:ro
     - ./data:/app/data:ro
+    # POST /api/events로 받은 실시간 이벤트 로그 (paths.live_events). 이 디렉터리만 쓰기 가능
+    - ./data/live:/app/data/live
     - ./models:/app/models:ro
   restart: unless-stopped
 

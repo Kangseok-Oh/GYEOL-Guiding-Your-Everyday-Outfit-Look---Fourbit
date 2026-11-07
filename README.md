@@ -129,8 +129,16 @@ docker compose up --build    # Redis + API(:8000) + 대시보드(:8501)
 ```
 
 - `data/`, `models/`, `configs/`는 이미지에 넣지 않고 읽기 전용 볼륨으로 마운트한다. CLIP 가중치도 `models/hf/`에서 읽는다 (위 절).
+- 예외로 `data/live/`는 쓰기 가능하게 마운트한다. API가 `POST /api/events`로 받은 이벤트를 `data/live/events.jsonl`에 덧붙인다 (아래 절). Linux에서는 처음 한 번 `mkdir -p data/live`로 만들어 두고, 호스트 사용자 uid가 1000이 아니면 `chmod 777 data/live`로 컨테이너 사용자가 쓸 수 있게 한다. 쓸 수 없으면 API가 시작에 실패한다.
 - `.env`가 없으면 기본값으로 실행된다. compose 안에서 `REDIS_HOST`는 항상 `redis`다.
 - 이미지는 `docker/Dockerfile` 하나에서 `api`, `dashboard` target으로 나뉜다.
+
+### 실시간 이벤트 로그
+
+- 배치 로그 `data/processed/events.parquet`(`paths.events`, 시뮬레이터 출력)는 그대로 두고, 서비스 중 받은 이벤트는 `data/live/events.jsonl`(`paths.live_events`)에 한 줄씩 쌓는다.
+- 이벤트 로그를 읽는 코드는 둘을 합쳐 읽는 `src.feature_store.event_log.read_all_events(config)`를 쓴다 (CT 모니터, cold start 인기 집계, 재학습 job).
+- 시뮬레이터 배치 로그를 다시 만들면 `data/live/`도 지운다. 이전 시뮬레이션의 이벤트가 섞인다.
+- 오프라인 평가(`src/recommendation/pipeline.py`)는 이 파일을 읽지 않는다.
 
 ### 응답 시간 측정
 

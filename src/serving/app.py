@@ -17,7 +17,7 @@ import redis.asyncio as redis
 from fastapi import FastAPI, HTTPException, Query, Request
 from PIL import Image, UnidentifiedImageError
 
-from src.common.config import get_config
+from src.common.config import get_config, get_path
 from src.common.log import setup_logging
 from src.common.settings import get_settings
 from src.contracts.api import (
@@ -31,6 +31,7 @@ from src.contracts.api import (
     SearchResultItem,
     SessionContext,
 )
+from src.feature_store.event_log import EventLogWriter
 from src.feature_store.factory import build_feature_store, build_mab_stats
 from src.serving.container import Services, build_services
 from src.serving.stubs import StubFeatureUpdater
@@ -43,16 +44,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
     app.state.redis = redis.Redis(host=settings.redis_host, port=settings.redis_port)
+    config = get_config()
     feature_store, backend = build_feature_store(settings, StubFeatureUpdater())
     app.state.feature_store_backend = backend
+    app.state.event_log = EventLogWriter(get_path("live_events", config))
     app.state.services = build_services(
-        get_config(), feature_store=feature_store, mab_stats=build_mab_stats(settings, backend)
+        config, feature_store=feature_store, mab_stats=build_mab_stats(settings, backend)
     )
     logger.info(
-        "API 서버 시작 (redis=%s:%s, feature_store=%s)",
+        "API 서버 시작 (redis=%s:%s, feature_store=%s, 실시간 이벤트 로그=%s)",
         settings.redis_host,
         settings.redis_port,
         backend,
+        app.state.event_log.path,
     )
     yield
     await app.state.redis.aclose()
@@ -144,6 +148,12 @@ def recommend(
 
 @app.post("/api/events")
 def ingest_events(body: EventIngestRequest, request: Request) -> EventIngestResponse:
+    """이벤트를 실시간 로그에 먼저 남기고 FeatureStore·MAB에 반영한다.
+
+    decisions.md "실시간 이벤트 저장"
+    """
+    event_log: EventLogWriter = request.app.state.event_log
+    event_log.append(body.events)
     services = _services(request)
     services.feature_store.ingest(body.events)
     services.feedback_sink.observe(body.events)

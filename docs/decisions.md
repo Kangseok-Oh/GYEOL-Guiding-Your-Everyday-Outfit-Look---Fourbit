@@ -58,6 +58,7 @@
 | 모델 교체 방식 | 2026-11-04 | API는 요청마다 `models/<model>/CURRENT` 내용을 확인해 바뀐 모델과 그 의존 모델(session_gru → two_tower)만 다시 로드한다. 다시 로드에 실패하면 이전 버전을 계속 쓰고, 시작할 때 로드에 실패하면 서버가 뜨지 않는다. `CURRENT`나 로더 모듈이 없는 모델은 모델별로 stub을 쓴다. 오프라인 러너는 한 번만 로드하고 `meta.data.valid_end > as_of`인 버전을 거부한다 | 재학습 job이 `CURRENT`만 바꾸면 재시작 없이 새 모델이 서빙된다 (확인 비용 요청당 약 0.03ms). 깨진 모델 파일로 stub이 조용히 서빙되는 일을 막는다. 모델이 하나씩 준비돼도 바로 통합할 수 있다 | D |
 | 검색 엔진 연결 | 2026-11-05 | API는 `paths.index_dir`에 `products.faiss`가 있으면 B의 `load_search_engine`으로 CLIP 검색을 쓰고, 없으면 경고 후 stub 검색을 쓴다. 인덱스가 있는데 파일이 빠졌거나, 만든 모델이 `search.clip_model`과 다르거나, 카탈로그에 없는 상품이 들어 있으면 서버가 뜨지 않는다. 오프라인 러너는 검색 엔진을 로드하지 않는다 | 상품 데이터·인덱스가 준비되기 전에도 서버를 띄우되, 깨진 인덱스로 stub이 조용히 서빙되거나 검색 결과 상품을 카탈로그에서 못 찾는 일을 막는다. 추천 평가에 CLIP 모델 로딩 시간을 쓰지 않는다 | D |
 | CLIP 가중치 위치 | 2026-11-05 | Hugging Face 가중치 캐시는 `HF_HOME=models/hf`(`.env`)로 두고, 검색 인덱스 빌드(`src.search.build`)가 받은 가중치를 그대로 쓴다. Docker는 `models/`를 읽기 전용으로 마운트하고 `HF_HUB_OFFLINE=1`로 실행 중 다운로드를 막는다. 이미지에는 넣지 않는다 | 가중치는 빌드 시점에 받아 볼륨으로 넣는다는 규칙(AGENTS.md 5장)을 지킨다. 인덱스와 가중치가 같은 `models/` 아래 있어 함께 옮겨진다. 이미지 크기(현재 2.7GB)에 1.4GB를 더하지 않는다 | D |
+| 실시간 이벤트 저장 | 2026-11-07 | API가 `POST /api/events`로 받은 이벤트를 FeatureStore·MAB에 반영하기 전에 `paths.live_events`(`data/live/events.jsonl`, JSON Lines)에 덧붙인다. 배치 로그 `paths.events`는 고치지 않는다. 로그를 읽는 쪽(CT 모니터, cold start 인기 집계, 재학습 job)은 `src.feature_store.event_log.read_all_events`로 배치 뒤에 실시간 로그를 붙여 읽는다. Docker는 `data/live`만 쓰기 가능하게 마운트하고, 쓸 수 없으면 API가 시작에 실패한다. 오프라인 평가는 실시간 로그를 읽지 않는다 | 실시간 이벤트가 파일로 남지 않으면 CT 신규 로그 집계와 재학습 데이터에 들어가지 않아 학습 루프가 끊긴다. parquet은 덧붙이기가 안 돼서 요청마다 파일을 다시 써야 한다. 배치 로그를 읽기 전용으로 두면 시뮬레이터 재생성과 서비스 중 기록이 서로 덮어쓰지 않는다. 미결 기한(11-06)까지 의견이 없어 D 안으로 진행 | D 제안, A·C 확인 |
 
 ## 미결 사항
 
@@ -83,4 +84,3 @@
 
 ### D 서빙·인프라
 
-- [ ] 실시간 이벤트(`POST /api/events`, 시뮬레이터 실시간 모드)를 어디에 저장할지. 지금은 FeatureStore·MAB에만 반영되고 파일로 남지 않아, CT 신규 로그 집계(`paths.events` 기준)와 재학습 데이터에 들어가지 않는다. D 안: API가 받은 이벤트를 `data/` 아래 추가 로그로 쓰고, 재학습 job(C)과 CT 모니터(D)가 `paths.events`와 합쳐 읽는다 — D 제안, A·C 확인 (기한 2026-11-06)

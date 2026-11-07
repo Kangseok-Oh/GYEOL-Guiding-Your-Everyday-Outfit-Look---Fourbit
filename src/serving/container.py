@@ -24,6 +24,7 @@ from src.contracts.features import FeatureStore
 from src.contracts.model_registry import ModelDeps
 from src.contracts.pipeline import FeedbackSink, Recommender
 from src.contracts.search import SearchEngine
+from src.feature_store.event_log import read_all_events
 from src.feature_store.memory import InMemoryFeatureStore
 from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.recommendation.reranking.mab import ArmStatsStore, MabExplorer
@@ -90,7 +91,8 @@ def build_cold_start(
 ) -> ColdStartFallback:
     """이벤트 로그로 인기·트렌딩을 집계한다. 로그가 없으면 stub 인기 순서를 쓴다.
 
-    events를 주면 그것을 쓰고(오프라인 러너), 주지 않으면 paths.events 파일을 읽는다.
+    events를 주면 그것을 쓰고(오프라인 러너), 주지 않으면 paths.events와 paths.live_events를
+    합쳐 읽는다 (서버를 다시 시작하면 그동안 받은 실시간 이벤트도 인기 집계에 들어간다).
 
     집계 시각은 지금과 로그 마지막 이벤트 직후 중 이른 쪽이다. 시뮬레이션 로그가 현재보다
     과거에 끝나도 인기 구간이 비지 않게 하고, 미래 이벤트는 쓰지 않는다.
@@ -98,16 +100,16 @@ def build_cold_start(
     """
     rec = config["recommendation"]
     if events is None:
-        path = get_path("events", config)
-        if not path.exists():
-            logger.warning("이벤트 로그 %s가 없어 cold start 폴백에 stub 인기 순서를 쓴다", path)
+        events = read_all_events(config, columns=["event_type", "product_id", "timestamp"])
+        if events is None:
+            logger.warning("이벤트 로그 %s가 없어 cold start 폴백에 stub 인기 순서를 쓴다",
+                           get_path("events", config))  # fmt: skip
             return ColdStartFallback(
                 popular=stub_popular_items(catalog),
                 trending=[],
                 min_events=int(rec["reranking"]["cold_start_min_events"]),
                 limit=int(rec["candidate_n"]),
             )
-        events = pd.read_parquet(path, columns=["event_type", "product_id", "timestamp"])
     as_of = clock()
     if not events.empty:
         as_of = min(as_of, events["timestamp"].max().to_pydatetime() + timedelta(microseconds=1))

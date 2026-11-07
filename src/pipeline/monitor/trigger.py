@@ -2,6 +2,7 @@
 
 한 번 확인(check)할 때 하는 일:
 1. 모델마다 CURRENT 버전의 학습 데이터 끝(meta.data.valid_end) 이후 이벤트 수를 센다 (신규 로그).
+   배치 로그(paths.events)와 API가 받은 실시간 로그(paths.live_events)를 합쳐 센다.
 2. 지표(HitRate@50 등)를 받으면 임계값과 비교해 성능 저하를 알린다.
 3. 신규 로그가 continuous_training.retrain_new_log_threshold 이상이거나 성능 저하면
    RetrainRequest를 models/_retrain/requests/<시각>.json으로 쓴다 (계약 model_registry.py).
@@ -26,6 +27,7 @@ import pandas as pd
 
 from src.common.config import get_path
 from src.contracts.model_registry import RETRAIN_REQUEST_DIR, ModelName, RetrainRequest
+from src.feature_store.event_log import read_events
 from src.pipeline.monitor.registry import read_current
 
 logger = logging.getLogger(__name__)
@@ -57,9 +59,11 @@ class RetrainTrigger:
         events_path: Path,
         new_log_threshold: int,
         metric_thresholds: Mapping[str, float],
+        live_events_path: Path | None = None,
     ) -> None:
         self._models_dir = models_dir
         self._events_path = events_path
+        self._live_events_path = live_events_path
         self._new_log_threshold = new_log_threshold
         self._metric_thresholds = dict(metric_thresholds)
 
@@ -69,6 +73,7 @@ class RetrainTrigger:
         return cls(
             models_dir=get_path("models_dir", config),
             events_path=get_path("events", config),
+            live_events_path=get_path("live_events", config),
             new_log_threshold=int(ct["retrain_new_log_threshold"]),
             metric_thresholds={
                 name: float(ct[key])
@@ -130,11 +135,12 @@ class RetrainTrigger:
         return degraded
 
     def _timestamps(self) -> pd.Series:
-        if not self._events_path.exists():
+        events = read_events(self._events_path, self._live_events_path, columns=["timestamp"])
+        if events is None:
             logger.warning("[CT Trigger] 이벤트 로그 %s가 없어 신규 로그를 0건으로 본다",
                            self._events_path)  # fmt: skip
             return pd.Series([], dtype="datetime64[ns, Asia/Seoul]")
-        return pd.read_parquet(self._events_path, columns=["timestamp"])["timestamp"]
+        return events["timestamp"]
 
     def _request_dir(self) -> Path:
         return self._models_dir / RETRAIN_REQUEST_DIR
