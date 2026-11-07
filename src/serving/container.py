@@ -28,6 +28,7 @@ from src.feature_store.event_log import read_all_events
 from src.feature_store.memory import InMemoryFeatureStore
 from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.recommendation.reranking.mab import ArmStatsStore, MabExplorer
+from src.recommendation.reranking.new_items import NewItemInjector
 from src.recommendation.reranking.simple import SimpleReRanker
 from src.search.index import IDS_FILE, INDEX_FILE
 from src.serving.catalog import Catalog, load_catalog
@@ -194,6 +195,7 @@ def build_services(
     generator = SwappableGenerator(models)
     candidate_n = int(config["recommendation"]["candidate_n"])
     explorer = MabExplorer.from_config(config, mab_stats)
+    data_clock = log_clock(clock, events)  # 신규 상품 판단 기준 (재랭킹·후보 주입 공통)
 
     strategies: list[Recommender] = [
         StagedRecommender(
@@ -201,11 +203,12 @@ def build_services(
             feature_store=store,
             generator=generator,
             ranker=SwappableRanker(models),
-            reranker=SimpleReRanker.from_config(config, explorer, log_clock(clock, events)),
+            reranker=SimpleReRanker.from_config(config, explorer, data_clock),
             session_encoder=SwappableSessionEncoder(models),
             cold_start=build_cold_start(config, catalog, clock, events),
             candidate_n=candidate_n,
             clock=clock,
+            new_items=NewItemInjector.from_config(config, catalog.all(), data_clock),
         ),
         StubPopularRecommender(catalog, store),
         StubTwoTowerOnlyRecommender(generator, store, candidate_n),
