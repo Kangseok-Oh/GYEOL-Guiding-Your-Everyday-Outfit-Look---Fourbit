@@ -1,0 +1,222 @@
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from src.abtest.buckets import assign_arm
+from src.abtest.runner import ABRequest, ABRunner, format_report
+from src.abtest.significance import compare_proportions
+from src.abtest.stats import ArmResult, add_events
+from src.contracts.pipeline import RecommendationResult
+from src.contracts.recommendation import Reason, RecommendedItem, SessionState
+from src.contracts.schemas import Event, EventType
+
+KST = ZoneInfo("Asia/Seoul")
+T0 = datetime(2026, 11, 1, 12, tzinfo=KST)
+_LIKED = {"P0000000101", "P0000000102", "P0000000103", "P0000000001"}
+
+
+def _event(i: int, kind: str, pid: str | None, user: str = "U1") -> Event:
+    extra: dict[str, object] = {"position": 1} if kind == "impression" else {}
+    if kind == "search":
+        extra = {"query": "니트"}
+    return Event(
+        event_id=f"E{i:09d}",
+        user_id=user,
+        session_id="S000001",
+        event_type=EventType(kind),
+        product_id=pid,
+        timestamp=T0,
+        **extra,
+    )
+
+
+# --- buckets ---
+
+
+def test_assign_arm_is_deterministic() -> None:
+    arms = ["control", "treatment"]
+    assert assign_arm("exp", "U123", arms) == assign_arm("exp", "U123", arms)
+
+
+def test_assign_arm_uses_all_arms_roughly_evenly() -> None:
+    arms = ["control", "treatment"]
+    picks = [assign_arm("exp", f"U{i:05d}", arms) for i in range(2000)]
+    share = picks.count("control") / len(picks)
+    assert 0.4 < share < 0.6
+
+
+def test_assign_arm_empty_arms_raises() -> None:
+    with pytest.raises(ValueError):
+        assign_arm("exp", "U1", [])
+
+
+# --- stats ---
+
+
+def test_arm_result_rates_and_zero_division() -> None:
+    r = ArmResult(name="x")
+    assert r.ctr == 0.0 and r.cvr == 0.0 and r.exploration_rate == 0.0
+    r.impressions, r.views, r.purchases = 100, 20, 5
+    r.recommended, r.exploration_items = 10, 2
+    assert r.ctr == 0.2 and r.cvr == 0.05 and r.exploration_rate == 0.2
+
+
+def test_add_events_counts_types_and_ignores_search() -> None:
+    r = ArmResult(name="x")
+    events = [
+        _event(1, "impression", "P1"),
+        _event(2, "impression", "P2"),
+        _event(3, "view", "P1"),
+        _event(4, "cart", "P1"),
+        _event(5, "purchase", "P1"),
+        _event(6, "search", None),
+    ]
+    add_events(r, events)
+    assert (r.impressions, r.views, r.carts, r.purchases) == (2, 1, 1, 1)
+
+
+# --- significance ---
+
+
+def test_compare_proportions_identical_is_not_significant() -> None:
+    c = compare_proportions("ctr", 100, 1000, 100, 1000)
+    assert c.p_value == pytest.approx(1.0)
+    assert c.diff == 0.0 and not c.significant
+
+
+def test_compare_proportions_clear_difference_is_significant() -> None:
+    c = compare_proportions("cvr", 100, 1000, 200, 1000)
+    assert c.p_value < 0.05
+    assert c.significant
+    assert c.ci_low > 0.0 < c.ci_high  # 차이 구간이 0을 포함하지 않는다
+    assert c.lift == pytest.approx(1.0)  # 0.1 -> 0.2 = +100%
+
+
+def test_chi_square_and_z_test_agree() -> None:
+    a = compare_proportions("ctr", 100, 1000, 140, 1000, test="chi_square")
+    b = compare_proportions("ctr", 100, 1000, 140, 1000, test="z_test")
+    assert a.p_value == pytest.approx(b.p_value, abs=1e-6)
+
+
+def test_compare_proportions_rejects_bad_inputs() -> None:
+    with pytest.raises(ValueError):
+        compare_proportions("ctr", 0, 0, 1, 10)
+    with pytest.raises(ValueError):
+        compare_proportions("ctr", 1, 10, 1, 10, test="t_test")
+    with pytest.raises(ValueError):
+        compare_proportions("ctr", 1, 10, 1, 10, confidence=0.3)
+
+
+# --- runner ---
+
+
+class _FixedRecommender:
+    """항상 같은 목록을 돌려주는 최소 Recommender."""
+
+    def __init__(self, name: str, pids: list[str], n_explore: int = 0) -> None:
+        self.name = name
+        self._items = [
+            RecommendedItem(
+                product_id=pid,
+                score=1.0,
+                reason=Reason.POPULAR,
+                is_exploration=i < n_explore,
+            )
+            for i, pid in enumerate(pids)
+        ]
+
+    def recommend(
+        self,
+        user_id: str,
+        n: int,
+        as_of: datetime | None = None,
+        with_trace: bool = False,
+    ) -> RecommendationResult:
+        return RecommendationResult(
+            user_id=user_id,
+            strategy=self.name,
+            items=self._items[:n],
+            session=SessionState(),
+        )
+
+
+class _LikedOnlySimulator:
+    """_LIKED에 든 상품만 view, 그중 첫 번째는 purchase하는 최소 시뮬레이터."""
+
+    def respond(self, user_id: str, recommended_ids: list[str], now: datetime) -> list[Event]:
+        events = [_event(i, "impression", pid, user_id) for i, pid in enumerate(recommended_ids)]
+        liked = [pid for pid in recommended_ids if pid in _LIKED]
+        events += [_event(100 + i, "view", pid, user_id) for i, pid in enumerate(liked)]
+        events += [_event(200 + i, "purchase", pid, user_id) for i, pid in enumerate(liked)]
+        return events
+
+
+class _Sink:
+    def __init__(self) -> None:
+        self.seen: list[list[Event]] = []
+
+    def observe(self, events: list[Event]) -> None:
+        self.seen.append(list(events))
+
+
+def _runner(sink: _Sink | None = None) -> ABRunner:
+    control = _FixedRecommender(
+        "control", ["P0000000001", "P0000000002", "P0000000003", "P0000000004"]
+    )
+    treatment = _FixedRecommender(
+        "treatment", ["P0000000101", "P0000000102", "P0000000103", "P0000000104"], n_explore=1
+    )
+    return ABRunner(
+        {"control": control, "treatment": treatment},
+        _LikedOnlySimulator(),
+        experiment="exp1",
+        feedback=sink,
+        n_items=4,
+        test="z_test",
+    )
+
+
+def test_runner_aggregates_and_compares() -> None:
+    sink = _Sink()
+    runner = _runner(sink)
+    requests = [ABRequest(f"U{i:05d}", T0 + timedelta(hours=i)) for i in range(400)]
+    report = runner.run(requests)
+
+    control, treatment = report.arms[0], report.arms[1]
+    assert control.users + treatment.users == 400
+    assert control.impressions == control.users * 4
+    assert control.views == control.users * 1  # liked 1/4개
+    assert treatment.views == treatment.users * 3  # liked 3/4개
+    assert treatment.exploration_rate == 0.25  # 4개 중 탐색 1개
+
+    assert len(sink.seen) == 400  # 요청마다 피드백 전달
+
+    ctr = next(c for c in report.comparisons if c.metric == "ctr")
+    assert ctr.significant and ctr.treatment_rate > ctr.control_rate
+    cvr = next(c for c in report.comparisons if c.metric == "cvr")
+    assert cvr.significant
+
+    text = format_report(report)
+    assert "A/B 테스트 결과" in text and "p-value" in text and "CTR" in text
+    assert report.to_dict()["experiment"] == "exp1"
+
+
+def test_runner_same_user_stays_in_same_arm() -> None:
+    """같은 user_id는 여러 라운드에서도 같은 팔에 남는다 (교차 오염 없음)."""
+    runner = _runner()
+    report = runner.run([ABRequest("U777", T0), ABRequest("U777", T0 + timedelta(days=1))])
+    assigned = [a for a in report.arms if a.users == 1]
+    assert len(assigned) == 1 and assigned[0].impressions == 8  # 2라운드 x 4개
+    assert sorted(a.users for a in report.arms) == [0, 1]
+
+
+def test_runner_rejects_too_few_strategies() -> None:
+    one = {"only": _FixedRecommender("only", ["P0000000001"])}
+    with pytest.raises(ValueError):
+        ABRunner(one, _LikedOnlySimulator(), experiment="x")
+
+
+def test_runner_rejects_empty_requests() -> None:
+    with pytest.raises(ValueError):
+        _runner().run([])
