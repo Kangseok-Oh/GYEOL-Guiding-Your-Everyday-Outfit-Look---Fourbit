@@ -37,6 +37,7 @@
 | 한국어 CLIP 모델 | 2026-10-31 | `search.clip_model`은 `google/siglip-base-patch16-256-multilingual`(임베딩 768차원)로 하고, 토크나이저에 필요한 `sentencepiece`를 의존성에 추가 | 공개 패션 상품 2,000개와 한국어 쿼리 300개로 후보 5개를 CPU에서 비교한 결과 한국어 텍스트 MRR 0.664, NDCG@10 0.631로 가장 높았고 seed를 바꿔 4번 돌려도 순위가 같았다. Bingsu large는 CPU에서 너무 느려 제외. H&M 샘플이 나오면 재확인 | B |
 | 검색 벡터 구성 | 2026-11-04 | 상품마다 텍스트(색상·상품명·카테고리)와 이미지 임베딩을 `search.product_text_weight`로 섞은 벡터 하나를 FAISS 인덱스 하나에 넣는다. 쿼리도 텍스트·이미지 벡터를 `search.hybrid_text_weight`로 섞어 한 번만 조회한다. 이미지가 없는 상품은 텍스트 벡터만 쓴다 | 인덱스를 둘로 나누면 하이브리드 검색이 두 번 조회하고 점수를 다시 합쳐야 해서 느려진다 (이미지 쿼리 p95가 이미 200ms에 가깝다). 가중치는 검색 테스트셋으로 튜닝한다 | B |
 | 검색 테스트셋 | 2026-11-05 | 검색 평가 정답은 규칙으로 정한다. 색상·카테고리 조건이 맞는 카탈로그 상품을 모두 정답으로 보고, 검색어는 속성 그대로(attribute)·동의어로 바꾼 것(paraphrase)·사람이 쓴 상황 검색어(natural)·변형한 상품 사진(image)·사진+다른 색상(hybrid) 5종류로 만든다. 정답 조건 단위로 valid/test를 반씩 나눠 튜닝은 valid, 보고는 test로 한다. 정답이 카탈로그의 5%를 넘는 검색어는 뺀다 (`search.testset`) | 사람이 상품마다 정답을 고르면 빠진 정답 때문에 점수가 낮게 나오고, 카탈로그가 바뀔 때마다 다시 골라야 한다. paraphrase는 단어가 겹치지 않아 BM25와 CLIP의 차이를 볼 수 있다. 너무 넓은 검색어는 아무 결과나 맞아 변별력이 없다 | B |
+| A/B 전환율 기준 | 2026-11-09 | A/B 테스트의 CTR은 view/impression, CVR은 purchase/impression으로 노출 단위로 계산한다 (사용자 단위 아님). 버킷은 `sha256(experiment:user_id)`로 배정하고, 검정은 `abtest.test`(chi_square 기본, z_test 동일 p)로 하며 Yates 보정은 쓰지 않는다 | 스키마 주석의 CTR 정의(view/impression)와 RankingSample의 CVR 타깃(노출 후 purchase)이 둘 다 노출 단위라 맞춘다. 내장 hash는 PYTHONHASHSEED에 따라 실행마다 달라져 sha256을 쓰고, 실험 id를 salt로 넣어 실험마다 다르게 섞인다. 2x2에서 chi2=z^2라 두 검정 결과가 같다 | B |
 
 ### C 추천 모델
 
