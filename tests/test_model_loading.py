@@ -197,9 +197,16 @@ def test_offline_does_not_hot_reload(tmp_path: Path, fallbacks: Fallbacks) -> No
     assert models.refresh() == [] and models.versions()["two_tower"] == 1
 
 
-def test_missing_loader_module_falls_back_to_stub(tmp_path: Path, fallbacks: Fallbacks) -> None:
+def test_missing_loader_module_falls_back_to_stub(
+    tmp_path: Path, fallbacks: Fallbacks, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(
+        models_module.LOADER_MODULES,
+        "two_tower",
+        "src.recommendation.candidate._missing_loader_for_test",
+    )
     _publish(tmp_path / "models", "two_tower", 1)
-    models = ModelSet(tmp_path / "models", _deps(), fallbacks)  # C의 loader.py가 아직 없다
+    models = ModelSet(tmp_path / "models", _deps(), fallbacks)
     assert models.versions()["two_tower"] is None and models.generator is fallbacks.generator
 
 
