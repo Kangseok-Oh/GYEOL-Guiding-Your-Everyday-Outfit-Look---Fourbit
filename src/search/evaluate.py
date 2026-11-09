@@ -59,8 +59,9 @@ class QueryVectors:
 
 def _metric_fns() -> dict[str, MetricFn]:
     """src/evaluation/metrics.py를 지연 로드한다 (A 구현이 머지되어야 import된다)."""
-    from src.evaluation import metrics  # type: ignore[attr-defined]
+    import importlib
 
+    metrics = importlib.import_module("src.evaluation.metrics")
     return {"mrr": metrics.mrr, "ndcg_at_10": metrics.ndcg_at_k}
 
 
@@ -274,8 +275,15 @@ def main() -> None:
         )
 
     from src.search.embedding import ClipEmbedder
+    from src.search.index import INDEX_FILE
 
-    index = VectorIndex.load(get_path("index_dir", config), config)
+    index_path = get_path("index_dir", config)
+    if not (index_path / INDEX_FILE).is_file():
+        if args.bm25:
+            logger.warning("인덱스가 없어 CLIP 평가는 건너뛴다: %s", index_path)
+            return
+        raise SystemExit(f"인덱스가 없다: {index_path} — 먼저 python -m src.search.build")
+    index = VectorIndex.load(index_path, config)
     if index.meta.get("clip_model") != config["search"]["clip_model"]:
         raise SystemExit(
             f"인덱스를 만든 모델({index.meta.get('clip_model')})과 설정이 다르다. "
@@ -325,3 +333,7 @@ def main() -> None:
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()
