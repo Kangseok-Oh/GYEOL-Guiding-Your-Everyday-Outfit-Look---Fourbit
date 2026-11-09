@@ -28,6 +28,7 @@ from src.feature_store.event_log import read_all_events
 from src.feature_store.memory import InMemoryFeatureStore
 from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.recommendation.reranking.mab import ArmStatsStore, MabExplorer
+from src.recommendation.reranking.new_items import NewItemInjector
 from src.recommendation.reranking.simple import SimpleReRanker
 from src.search.index import IDS_FILE, INDEX_FILE
 from src.serving.catalog import Catalog, load_catalog
@@ -83,6 +84,22 @@ class Services:
             raise ValueError(f"알 수 없는 추천 전략 {name!r}. 가능한 값: {known}") from None
 
 
+LOG_COLUMNS = ["event_type", "product_id", "timestamp"]  # 인기 집계·시계 기준에 필요한 컬럼
+
+
+def log_clock(clock: Callable[[], datetime], events: pd.DataFrame | None) -> Callable[[], datetime]:
+    """지금과 이벤트 로그 마지막 이벤트 직후 중 이른 쪽을 돌려주는 시계. 로그가 없으면 clock 그대로.
+
+    상품 등록일과 이벤트는 시뮬레이션 기간의 날짜다. 로그가 현재보다 과거에 끝나면
+    실제 현재 시각으로는 "최근 N일"(인기 구간, 신규 상품)이 비므로 로그가 끝난 시각을 지금으로 본다.
+    마지막 시각은 만들 때 한 번 정한다 (그 뒤에 들어온 실시간 이벤트는 다시 시작할 때 반영).
+    """
+    if events is None or events.empty:
+        return clock
+    log_end = events["timestamp"].max().to_pydatetime() + timedelta(microseconds=1)
+    return lambda: min(clock(), log_end)
+
+
 def build_cold_start(
     config: dict[str, Any],
     catalog: Catalog,
@@ -100,7 +117,7 @@ def build_cold_start(
     """
     rec = config["recommendation"]
     if events is None:
-        events = read_all_events(config, columns=["event_type", "product_id", "timestamp"])
+        events = read_all_events(config, columns=LOG_COLUMNS)
         if events is None:
             logger.warning("이벤트 로그 %s가 없어 cold start 폴백에 stub 인기 순서를 쓴다",
                            get_path("events", config))  # fmt: skip
@@ -110,10 +127,7 @@ def build_cold_start(
                 min_events=int(rec["reranking"]["cold_start_min_events"]),
                 limit=int(rec["candidate_n"]),
             )
-    as_of = clock()
-    if not events.empty:
-        as_of = min(as_of, events["timestamp"].max().to_pydatetime() + timedelta(microseconds=1))
-    return ColdStartFallback.from_events(events, as_of, config)
+    return ColdStartFallback.from_events(events, log_clock(clock, events)(), config)
 
 
 def build_search_engine(config: dict[str, Any], catalog: Catalog) -> SearchEngine:
@@ -154,13 +168,16 @@ def build_services(
     """feature_store를 주지 않으면 메모리 FeatureStore를 쓴다.
 
     API는 src/feature_store/factory.py의 build_feature_store로 골라서 넘긴다.
-    events는 인기·트렌딩 집계용 로그다. 주지 않으면 paths.events를 읽는다 (build_cold_start).
+    events는 인기·트렌딩 집계와 재랭킹 신규 상품 기준 시각(log_clock)에 쓰는 로그다.
+    주지 않으면 paths.events와 paths.live_events를 합쳐 읽는다.
     models_as_of를 주면(오프라인 러너) 모델을 한 번만 로드하고 그 시각 이후 데이터로 학습한 버전을
     거부한다.
     mab_stats를 주면 MAB 팔별 통계를 거기에 저장한다 (API: Redis). 없으면 메모리에만 둔다.
     with_search=False면 검색 엔진을 로드하지 않고 stub을 둔다 (추천만 하는 오프라인 러너).
     """
     catalog = load_catalog(config)
+    if events is None:
+        events = read_all_events(config, columns=LOG_COLUMNS)
     store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
     models = ModelSet(
         models_dir=get_path("models_dir", config),
@@ -178,6 +195,7 @@ def build_services(
     generator = SwappableGenerator(models)
     candidate_n = int(config["recommendation"]["candidate_n"])
     explorer = MabExplorer.from_config(config, mab_stats)
+    data_clock = log_clock(clock, events)  # 신규 상품 판단 기준 (재랭킹·후보 주입 공통)
 
     strategies: list[Recommender] = [
         StagedRecommender(
@@ -185,11 +203,12 @@ def build_services(
             feature_store=store,
             generator=generator,
             ranker=SwappableRanker(models),
-            reranker=SimpleReRanker.from_config(config, explorer, clock),
+            reranker=SimpleReRanker.from_config(config, explorer, data_clock),
             session_encoder=SwappableSessionEncoder(models),
             cold_start=build_cold_start(config, catalog, clock, events),
             candidate_n=candidate_n,
             clock=clock,
+            new_items=NewItemInjector.from_config(config, catalog.all(), data_clock),
         ),
         StubPopularRecommender(catalog, store),
         StubTwoTowerOnlyRecommender(generator, store, candidate_n),

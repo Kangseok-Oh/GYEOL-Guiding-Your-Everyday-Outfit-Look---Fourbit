@@ -5,10 +5,13 @@ FeatureStore → CandidateGenerator → Ranker → ReRanker 순서로 호출하�
 
 신규 사용자(이력 cold_start_min_events개 미만)는 후보 생성·랭킹을 건너뛰고 인기·트렌딩 폴백을
 ReRanker에 넘긴다 (src/recommendation/reranking/cold_start.py). 이 시간은 reranking_ms에 들어간다.
+
+new_items를 주면 후보(또는 폴백 목록)에 신규 상품을 더한다 (reranking/new_items.py).
+Two-Tower가 뽑지 않은 신규 상품도 ReRanker의 신규 상품 노출 보장 대상이 되게 한다.
 """
 
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime
 
 from src.contracts.features import FeatureStore
@@ -30,6 +33,7 @@ from src.contracts.recommendation import (
     SessionEncoder,
 )
 from src.recommendation.reranking.cold_start import ColdStartFallback
+from src.recommendation.reranking.new_items import NewItemInjector
 from src.serving.catalog import Catalog
 
 
@@ -51,6 +55,7 @@ class StagedRecommender:
         cold_start: ColdStartFallback,
         candidate_n: int,
         clock: Callable[[], datetime],
+        new_items: NewItemInjector | None = None,
     ) -> None:
         self._catalog = catalog
         self._store = feature_store
@@ -61,6 +66,7 @@ class StagedRecommender:
         self._cold_start = cold_start
         self._candidate_n = candidate_n
         self._clock = clock
+        self._new_items = new_items
 
     def recommend(
         self,
@@ -80,8 +86,13 @@ class StagedRecommender:
             start = time.perf_counter()
             fallback = [f for f in self._cold_start.items() if f.product_id in self._catalog]
             ranked = [self._scored(f.product_id, f.score) for f in fallback]
-            items = _retag(self._reranker.rerank(user_id, ranked, n),
-                           {f.product_id: f.reason for f in fallback})  # fmt: skip
+            reasons = {f.product_id: f.reason for f in fallback}
+            # 신규 상품은 폴백 목록 뒤에 둔다 (인기 순위를 바꾸지 않고 보장·탐색 대상만 넓힌다)
+            lowest = min((f.score for f in fallback), default=0.0)
+            for pid in self._inject(user_id, reasons.keys()):
+                ranked.append(self._scored(pid, lowest - 1.0))
+                reasons[pid] = Reason.NEW_ITEM
+            items = _retag(self._reranker.rerank(user_id, ranked, n), reasons)
             reranking_ms = _ms(start)
         else:
             start = time.perf_counter()
@@ -90,6 +101,7 @@ class StagedRecommender:
 
             start = time.perf_counter()
             ids = [c.product_id for c in candidates]
+            ids += self._inject(user_id, ids)
             context = RankingContext(request_time=as_of or self._clock(), session=session)
             scores = self._ranker.score(user_id, ids, context)
             ranked = [self._scored(pid, s) for pid, s in zip(ids, scores, strict=True)]
@@ -114,6 +126,11 @@ class StagedRecommender:
             trace=StageTrace(candidates=candidates, ranked=ranked) if with_trace else None,
         )
 
+    def _inject(self, user_id: str, existing: Iterable[str]) -> list[str]:
+        if self._new_items is None:
+            return []
+        return [pid for pid in self._new_items.pick(user_id, set(existing)) if pid in self._catalog]
+
     def _scored(self, product_id: str, score: float) -> ScoredItem:
         product = self._catalog.get(product_id)
         return ScoredItem(
@@ -125,7 +142,7 @@ class StagedRecommender:
 
 
 def _retag(items: list[RecommendedItem], reasons: dict[str, Reason]) -> list[RecommendedItem]:
-    """ReRanker가 personalized로 단 자리를 폴백 사유(popular·trending)로 바꾼다."""
+    """ReRanker가 personalized로 단 자리를 폴백 사유(popular·trending·new_item)로 바꾼다."""
     return [
         i.model_copy(update={"reason": reasons[i.product_id]})
         if i.reason is Reason.PERSONALIZED and i.product_id in reasons
