@@ -77,9 +77,7 @@ def query_inputs(
             product = products_by_id[q.image_product_id]
             raw = Image.open(image_root / product.image_path).convert("RGB")
             image = augment_query_image(raw, make_rng(f"search-eval:{q.query_id}"))
-        out.append(
-            QueryInput(kind=q.kind, text=q.text, image=image, relevant_ids=q.relevant_ids)
-        )
+        out.append(QueryInput(kind=q.kind, text=q.text, image=image, relevant_ids=q.relevant_ids))
     return out
 
 
@@ -201,9 +199,7 @@ def sweep(
             for w in hybrid_weights:
                 ranked, lat_ms, kinds = run_vectors(index, vectors, w, k)
                 r = score(ranked, relevant, kinds, lat_ms, metrics=metrics, k=k)
-                rows.append(
-                    {"nprobe": nprobe, "ef_search": ef, "hybrid_text_weight": w, **r}
-                )
+                rows.append({"nprobe": nprobe, "ef_search": ef, "hybrid_text_weight": w, **r})
                 logger.info(
                     "nprobe=%s ef=%s w=%.2f → MRR %.3f NDCG %.3f p95 %.1fms",
                     nprobe,
@@ -261,8 +257,7 @@ def main() -> None:
         bm25 = Bm25SearchEngine(products)
         text_idx = [i for i, q in enumerate(inputs) if q.text is not None]
         ranked = [
-            [h.product_id for h in bm25.search(inputs[i].text, None, args.k)]
-            for i in text_idx
+            [h.product_id for h in bm25.search(inputs[i].text, None, args.k)] for i in text_idx
         ]
         report = score(
             ranked,
