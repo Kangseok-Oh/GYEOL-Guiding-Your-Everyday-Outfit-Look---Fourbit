@@ -12,7 +12,7 @@ from src.contracts.recommendation import Reason
 from src.contracts.schemas import Event
 from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.serving.catalog import load_catalog
-from src.serving.container import build_cold_start, build_services
+from src.serving.container import build_cold_start, build_services, log_clock
 
 KST = ZoneInfo("Asia/Seoul")
 NOW = datetime(2026, 11, 3, 12, tzinfo=KST)
@@ -106,3 +106,22 @@ def test_build_cold_start_reads_event_log_ending_in_the_past(tmp_path: Path) -> 
     items = build_cold_start(config, catalog, clock=lambda: NOW).items()
     assert [i.product_id for i in items[:2]] == [hot, warm]
     assert items[0].reason is Reason.POPULAR
+
+
+def test_log_clock_stops_at_log_end() -> None:
+    events = pd.DataFrame({"timestamp": [NOW - timedelta(days=30)]})
+    assert log_clock(lambda: NOW, events)() == NOW - timedelta(days=30, microseconds=-1)
+    assert log_clock(lambda: NOW - timedelta(days=40), events)() == NOW - timedelta(days=40)
+    assert log_clock(lambda: NOW, None)() == NOW
+    assert log_clock(lambda: NOW, events.iloc[0:0])() == NOW
+
+
+def test_reranker_new_item_clock_uses_log_end() -> None:
+    """로그가 과거에 끝나면 재랭킹의 신규 상품 기준 시각도 로그 끝이다 (cold start와 같음)."""
+    log_end = NOW - timedelta(days=30)
+    events = pd.DataFrame({"event_type": ["view"], "product_id": ["P000001"],
+                           "timestamp": [log_end]})  # fmt: skip
+    services = build_services(get_config(), clock=lambda: NOW, events=events)
+    staged = services.get_recommender("full_pipeline")
+    reranker_now = staged._reranker._clock()  # type: ignore[attr-defined]
+    assert reranker_now == log_end + timedelta(microseconds=1)
