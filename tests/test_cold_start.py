@@ -12,7 +12,8 @@ from src.contracts.recommendation import Reason
 from src.contracts.schemas import Event
 from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.serving.catalog import load_catalog
-from src.serving.container import build_cold_start, build_services, log_clock
+from src.serving.container import build_services
+from src.serving.event_view import EventLogView, log_clock
 
 KST = ZoneInfo("Asia/Seoul")
 NOW = datetime(2026, 11, 3, 12, tzinfo=KST)
@@ -87,7 +88,7 @@ def test_user_with_enough_history_uses_full_pipeline() -> None:
     assert result.latency.candidate_ms > 0.0
 
 
-def test_build_cold_start_reads_event_log_ending_in_the_past(tmp_path: Path) -> None:
+def test_event_log_view_reads_event_log_ending_in_the_past(tmp_path: Path) -> None:
     config = copy.deepcopy(get_config())
     catalog = load_catalog(config)
     hot, warm = (p.product_id for p in catalog.all()[:2])
@@ -103,7 +104,7 @@ def test_build_cold_start_reads_event_log_ending_in_the_past(tmp_path: Path) -> 
     events.to_parquet(path)
     config["paths"]["events"] = str(path)
 
-    items = build_cold_start(config, catalog, clock=lambda: NOW).items()
+    items = EventLogView.from_config(config, catalog, clock=lambda: NOW).items()
     assert [i.product_id for i in items[:2]] == [hot, warm]
     assert items[0].reason is Reason.POPULAR
 
