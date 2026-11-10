@@ -13,8 +13,9 @@ Two-Tower가 뽑지 않은 신규 상품도 ReRanker의 신규 상품 노출 보
 import time
 from collections.abc import Callable, Iterable
 from datetime import datetime
+from typing import Protocol
 
-from src.contracts.features import FeatureStore
+from src.contracts.features import FeatureStore, OnlineUserFeatures
 from src.contracts.pipeline import (
     STRATEGY_FULL_PIPELINE,
     RecommendationResult,
@@ -32,9 +33,17 @@ from src.contracts.recommendation import (
     ScoredItem,
     SessionEncoder,
 )
-from src.recommendation.reranking.cold_start import ColdStartFallback
+from src.recommendation.reranking.cold_start import FallbackItem
 from src.recommendation.reranking.new_items import NewItemInjector
 from src.serving.catalog import Catalog
+
+
+class ColdStartSource(Protocol):
+    """cold start 판별과 폴백 목록. ColdStartFallback(고정)이나 EventLogView(주기 갱신)."""
+
+    def is_cold(self, features: OnlineUserFeatures) -> bool: ...
+
+    def items(self) -> list[FallbackItem]: ...
 
 
 def _ms(start: float) -> float:
@@ -52,7 +61,7 @@ class StagedRecommender:
         ranker: Ranker,
         reranker: ReRanker,
         session_encoder: SessionEncoder,
-        cold_start: ColdStartFallback,
+        cold_start: ColdStartSource,
         candidate_n: int,
         clock: Callable[[], datetime],
         new_items: NewItemInjector | None = None,

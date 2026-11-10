@@ -63,6 +63,38 @@ def read_live_events(path: Path) -> pd.DataFrame:
                     rows.append(json.loads(line))
                 except json.JSONDecodeError:
                     logger.warning("실시간 이벤트 로그 %s:%d줄을 읽지 못해 건너뛴다", path, lineno)
+    return _to_frame(rows)
+
+
+def read_live_events_from(path: Path, offset: int) -> tuple[pd.DataFrame, int]:
+    """offset(바이트) 뒤에 덧붙은 줄 중 줄바꿈까지 다 쓴 줄만 읽고, 다음에 읽을 위치를 돌려준다.
+
+    쓰는 중인 마지막 줄은 다음 호출에서 읽는다. 파일이 없거나 offset보다 짧으면
+    (로그를 지우고 다시 만듦) 처음부터 읽은 결과와 위치를 돌려주므로, 호출한 쪽은 반환 위치가
+    offset보다 작으면 이전에 읽은 실시간 이벤트를 버린다.
+    """
+    if not path.exists():
+        return _to_frame([]), 0
+    with path.open("rb") as f:
+        f.seek(0, os.SEEK_END)
+        if f.tell() < offset:
+            offset = 0
+        f.seek(offset)
+        data = f.read()
+    end = data.rfind(b"\n") + 1
+    rows: list[dict[str, Any]] = []
+    for line in data[:end].decode("utf-8", errors="replace").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            logger.warning("실시간 이벤트 로그 %s에서 깨진 줄을 건너뛴다 (위치 %d 뒤)",
+                           path, offset)  # fmt: skip
+    return _to_frame(rows), offset + end
+
+
+def _to_frame(rows: list[dict[str, Any]]) -> pd.DataFrame:
     df = pd.DataFrame(rows, columns=EVENT_COLUMNS)
     df["timestamp"] = pd.to_datetime(df["timestamp"], utc=True, format="ISO8601").dt.tz_convert(
         TIMEZONE
