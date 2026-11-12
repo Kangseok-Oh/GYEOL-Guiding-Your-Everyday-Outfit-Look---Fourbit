@@ -57,9 +57,12 @@ def test_assign_arm_empty_arms_raises() -> None:
 def test_arm_result_rates_and_zero_division() -> None:
     r = ArmResult(name="x")
     assert r.ctr == 0.0 and r.cvr == 0.0 and r.exploration_rate == 0.0
+    assert r.user_ctr == 0.0 and r.user_cvr == 0.0
     r.impressions, r.views, r.purchases = 100, 20, 5
     r.recommended, r.exploration_items = 10, 2
+    r.users, r.viewers, r.buyers = 10, 4, 1
     assert r.ctr == 0.2 and r.cvr == 0.05 and r.exploration_rate == 0.2
+    assert r.user_ctr == 0.4 and r.user_cvr == 0.1
 
 
 def test_add_events_counts_types_and_ignores_search() -> None:
@@ -97,6 +100,13 @@ def test_chi_square_and_z_test_agree() -> None:
     a = compare_proportions("ctr", 100, 1000, 140, 1000, test="chi_square")
     b = compare_proportions("ctr", 100, 1000, 140, 1000, test="z_test")
     assert a.p_value == pytest.approx(b.p_value, abs=1e-6)
+
+
+def test_compare_proportions_all_success_or_all_failure() -> None:
+    # 두 팔 모두 전부 전환(또는 전혀 전환 안 함)이면 오류 없이 차이 없음으로 본다
+    for test in ("chi_square", "z_test"):
+        assert compare_proportions("cvr", 10, 10, 20, 20, test=test).p_value == 1.0
+        assert compare_proportions("cvr", 0, 10, 0, 20, test=test).p_value == 1.0
 
 
 def test_compare_proportions_rejects_bad_inputs() -> None:
@@ -142,11 +152,17 @@ class _FixedRecommender:
 
 
 class _LikedOnlySimulator:
-    """_LIKED에 든 상품만 view, 그중 첫 번째는 purchase하는 최소 시뮬레이터."""
+    """_LIKED에 든 상품만 view·purchase하는 최소 시뮬레이터.
+
+    마음에 드는 상품이 많을수록 반응하는 사용자가 많다: 목록에 liked가 k개면
+    사용자 번호가 (5 - k)의 배수인 사용자만 반응한다 (k=1 → 25%, k=3 → 50%).
+    """
 
     def respond(self, user_id: str, recommended_ids: list[str], now: datetime) -> list[Event]:
         events = [_event(i, "impression", pid, user_id) for i, pid in enumerate(recommended_ids)]
         liked = [pid for pid in recommended_ids if pid in _LIKED]
+        if not liked or int(user_id[1:]) % (5 - len(liked)) != 0:
+            return events
         events += [_event(100 + i, "view", pid, user_id) for i, pid in enumerate(liked)]
         events += [_event(200 + i, "purchase", pid, user_id) for i, pid in enumerate(liked)]
         return events
@@ -186,20 +202,34 @@ def test_runner_aggregates_and_compares() -> None:
     control, treatment = report.arms[0], report.arms[1]
     assert control.users + treatment.users == 400
     assert control.impressions == control.users * 4
-    assert control.views == control.users * 1  # liked 1/4개
-    assert treatment.views == treatment.users * 3  # liked 3/4개
+    assert control.views == control.viewers * 1  # 반응한 사용자는 liked 1/4개를 본다
+    assert treatment.views == treatment.viewers * 3  # liked 3/4개
     assert treatment.exploration_rate == 0.25  # 4개 중 탐색 1개
+    assert 0.2 < control.user_ctr < 0.3 and 0.45 < treatment.user_ctr < 0.55
 
     assert len(sink.seen) == 400  # 요청마다 피드백 전달
 
-    ctr = next(c for c in report.comparisons if c.metric == "ctr")
+    # 검정은 사용자 단위: 분모가 노출 수가 아니라 배정된 사용자 수다
+    ctr = next(c for c in report.comparisons if c.metric == "user_ctr")
+    assert ctr.control_rate == control.viewers / control.users
     assert ctr.significant and ctr.treatment_rate > ctr.control_rate
-    cvr = next(c for c in report.comparisons if c.metric == "cvr")
+    cvr = next(c for c in report.comparisons if c.metric == "user_cvr")
+    assert cvr.control_rate == control.buyers / control.users
     assert cvr.significant
 
     text = format_report(report)
-    assert "A/B 테스트 결과" in text and "p-value" in text and "CTR" in text
-    assert report.to_dict()["experiment"] == "exp1"
+    assert "A/B 테스트 결과" in text and "p-value" in text and "CTR(사용자)" in text
+    data = report.to_dict()
+    assert data["experiment"] == "exp1"
+    assert {"user_ctr", "user_cvr", "viewers", "buyers"} <= set(data["arms"][0])  # type: ignore[index]
+
+
+def test_runner_counts_each_user_once_across_rounds() -> None:
+    """여러 라운드를 받아도 사용자 단위 지표에서는 한 사람으로 센다."""
+    report = _runner().run([ABRequest("U00004", T0 + timedelta(days=d)) for d in range(5)])
+    arm = next(a for a in report.arms if a.users == 1)
+    assert arm.impressions == 20  # 노출은 5라운드 x 4개
+    assert arm.viewers == 1 and arm.buyers == 1  # 사용자는 한 명
 
 
 def test_runner_same_user_stays_in_same_arm() -> None:
