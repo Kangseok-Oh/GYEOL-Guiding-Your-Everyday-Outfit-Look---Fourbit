@@ -3,6 +3,8 @@
     uv run python -m src.search.build
     uv run python -m src.search.build --save-vectors   # 인덱스 비교용 원본 벡터도 저장
 
+search.fusion.enabled면 BM25 인덱스도 같은 디렉터리의 bm25/에 저장한다 (서빙 시작 시간 단축).
+
 paths.products의 상품을 읽어 이미지(paths.data_dir 기준 image_path)와 텍스트를 임베딩하고,
 search.product_text_weight로 섞은 벡터를 paths.index_dir에 저장한다.
 이미지 파일이 없는 상품은 텍스트 벡터만 쓴다.
@@ -19,7 +21,9 @@ from PIL import Image
 
 from src.common.config import get_config, get_path
 from src.contracts.schemas import Product
+from src.search.bm25 import BM25_DIR, Bm25SearchEngine
 from src.search.embedding import ClipEmbedder, Embedder, l2_normalize
+from src.search.fusion import FusionSettings
 from src.search.index import VECTORS_FILE, VectorIndex, build_index
 from src.search.text import product_title
 
@@ -77,6 +81,9 @@ def build(
     out = output_dir or get_path("index_dir", config)
     index.save(out)
     logger.info("검색 인덱스 저장: %s", out)
+    if FusionSettings.from_config(config).enabled:
+        Bm25SearchEngine(products).save(out / BM25_DIR)
+        logger.info("BM25 인덱스 저장: %s", out / BM25_DIR)
     if save_vectors:
         # 인덱스 종류를 바꿔 비교할 때 상품을 다시 임베딩하지 않도록 원본 벡터를 남긴다
         np.save(out / VECTORS_FILE, vectors)
