@@ -96,31 +96,33 @@ else:
     started = (abtest_result.get("started_at") or "?")[:10]
     ended = (abtest_result.get("ended_at") or "?")[:10]
     st.caption(f"실험: {abtest_result['experiment']} | 기간: {started} ~ {ended}")
-    df = pd.DataFrame(arms)[
-        ["name", "users", "impressions", "views", "purchases", "ctr", "cvr", "exploration_rate"]
-    ].rename(
-        columns={
-            "name": "전략",
-            "users": "사용자",
-            "impressions": "노출",
-            "views": "클릭",
-            "purchases": "구매",
-            "ctr": "CTR",
-            "cvr": "CVR",
-            "exploration_rate": "탐색 비율",
-        }
-    )
+    columns = {
+        "name": "전략",
+        "users": "사용자",
+        "user_ctr": "CTR(사용자)",
+        "user_cvr": "CVR(사용자)",
+        "impressions": "노출",
+        "views": "클릭",
+        "purchases": "구매",
+        "ctr": "CTR(노출)",
+        "cvr": "CVR(노출)",
+        "exploration_rate": "탐색 비율",
+    }
+    raw = pd.DataFrame(arms)
+    df = raw[[c for c in columns if c in raw.columns]].rename(columns=columns)
+    rates = [c for c in ("CTR(사용자)", "CVR(사용자)", "CTR(노출)", "CVR(노출)") if c in df]
     st.dataframe(
-        df.style.format({"CTR": "{:.2%}", "CVR": "{:.2%}", "탐색 비율": "{:.1%}"}),
+        df.style.format({**{c: "{:.2%}" for c in rates}, "탐색 비율": "{:.1%}"}),
         hide_index=True,
         use_container_width=True,
     )
     st.plotly_chart(
-        px.bar(df, x="전략", y=["CTR", "CVR"], barmode="group"),
+        px.bar(df, x="전략", y=rates, barmode="group"),
         use_container_width=True,
     )
 
     st.subheader("통계적 유의성")
+    st.caption("검정 단위는 사용자다: 클릭·구매한 사용자 / 배정된 사용자 (노출 단위는 참고용)")
     for c in abtest_result.get("comparisons", []):
         sig = "✅ 유의함" if c["significant"] else "❌ 유의하지 않음"
         st.markdown(

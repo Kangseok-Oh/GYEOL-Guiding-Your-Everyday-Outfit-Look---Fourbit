@@ -4,6 +4,7 @@
 실행: uv run --env-file .env uvicorn src.serving.app:app --reload
 """
 
+import asyncio
 import base64
 import binascii
 import io
@@ -58,8 +59,34 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         backend,
         app.state.event_log.path,
     )
+    interval = float(config["recommendation"]["log_refresh_seconds"])
+    refresher = (
+        asyncio.create_task(_refresh_event_log(app.state.services, interval))
+        if interval > 0
+        else None
+    )
     yield
+    if refresher is not None:
+        refresher.cancel()
     await app.state.redis.aclose()
+
+
+async def _refresh_event_log(services: Services, interval: float) -> None:
+    """interval초마다 실시간 이벤트 로그를 이어 읽어 인기·트렌딩과 신규 상품 기준 시각을 갱신한다.
+
+    집계는 스레드에서 돌려 요청 처리를 막지 않는다.
+    실패하면 이전 값을 그대로 쓰고 다음 주기에 다시 한다.
+    decisions.md "이벤트 로그 재집계"
+    """
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            added = await asyncio.to_thread(services.event_log.refresh)
+        except Exception:
+            logger.exception("이벤트 로그 재집계 실패. 이전 인기·트렌딩을 계속 쓴다")
+            continue
+        if added:
+            logger.info("이벤트 로그 재집계: 실시간 이벤트 %d개 반영", added)
 
 
 app = FastAPI(title="GYEOL API", lifespan=lifespan)

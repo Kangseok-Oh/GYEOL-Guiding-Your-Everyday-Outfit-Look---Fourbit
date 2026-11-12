@@ -8,7 +8,7 @@ import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
-from src.common.config import get_config, get_path
+from src.common.config import PROJECT_ROOT, get_config, get_path
 from src.common.settings import get_settings
 from src.contracts.schemas import Event, EventType
 from src.feature_store.event_log import (
@@ -20,6 +20,7 @@ from src.feature_store.event_log import (
 )
 from src.pipeline.monitor.trigger import RetrainTrigger
 from src.serving.app import app
+from tests.conftest import ISOLATED_PATHS
 
 KST = ZoneInfo("Asia/Seoul")
 T0 = datetime(2026, 11, 3, 12, 0, tzinfo=KST)
@@ -152,6 +153,7 @@ def test_events_api_writes_live_log(client: TestClient) -> None:
     assert df["query"].tolist()[-1] == "검정 니트"
 
 
-def test_tests_do_not_write_repository_live_log() -> None:
-    """conftest가 paths.live_events를 임시 경로로 바꿨는지 확인한다."""
-    assert not get_path("live_events").is_relative_to(get_path("data_dir"))
+@pytest.mark.parametrize("key", sorted(ISOLATED_PATHS))
+def test_tests_do_not_touch_repository_data(key: str) -> None:
+    """conftest가 데이터·모델 경로를 저장소 밖 임시 경로로 바꿨는지 확인한다."""
+    assert not get_path(key).is_relative_to(PROJECT_ROOT)

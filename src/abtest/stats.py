@@ -1,12 +1,13 @@
 """팔별 반응 집계 (CTR / CVR).
 
-비율은 사용자 단위가 아니라 노출 단위로 계산한다. 스키마 주석의 CTR 정의가
-"view / impression"이고(src/contracts/schemas.py EventType.VIEW), RankingSample의
-purchased(CVR 타깃)도 노출 1건 단위라 같은 기준으로 맞춘다.
+두 가지 단위로 센다.
 
-시뮬레이터 계약(src/contracts/simulator.py)상 respond가 돌려주는 purchase는
-노출된 상품에 대해서만 발생하므로, "노출이 구매로 이어진 비율"은
-purchase 이벤트 수 / impression 수로 계산할 수 있다.
+- 사용자 단위 (`user_ctr`, `user_cvr`): 배정된 사용자 중 한 번이라도 클릭(view)·구매한
+  사용자의 비율. **유의성 검정은 이 값으로 한다.** 버킷을 사용자 단위로 배정하므로
+  독립인 관측 단위도 사용자다. 한 사용자의 노출 수십 건을 독립으로 세면 분산이 작게
+  잡혀 p-value가 실제보다 작아진다 (decisions.md "A/B 검정 단위").
+- 노출 단위 (`ctr`, `cvr`): 스키마 주석의 CTR 정의(view / impression)와 같은 참고 지표.
+  시뮬레이터 계약상 purchase는 노출된 상품에만 생기므로 purchase / impression으로 센다.
 """
 
 from collections.abc import Sequence
@@ -27,15 +28,30 @@ class ArmResult:
     purchases: int = 0
     recommended: int = 0  # 추천 목록에 실린 상품 수 (impression과 다를 수 있다)
     exploration_items: int = 0  # 그중 MAB 탐색 슬롯 상품 수
+    viewers: int = 0  # 한 번이라도 view한 고유 사용자 수
+    buyers: int = 0  # 한 번이라도 purchase한 고유 사용자 수
+
+    @property
+    def user_ctr(self) -> float:
+        """클릭한 사용자 / 배정된 사용자 (유의성 검정에 쓰는 CTR)."""
+        return self.viewers / self.users if self.users else 0.0
+
+    @property
+    def user_cvr(self) -> float:
+        """구매한 사용자 / 배정된 사용자 (유의성 검정에 쓰는 CVR)."""
+        return self.buyers / self.users if self.users else 0.0
 
     @property
     def ctr(self) -> float:
-        """view / impression (스키마 주석의 CTR 정의)."""
+        """view / impression (노출 단위 참고 지표, 스키마 주석의 CTR 정의)."""
         return self.views / self.impressions if self.impressions else 0.0
 
     @property
     def cvr(self) -> float:
-        """purchase / impression. 노출된 상품만 구매가 발생한다는 계약을 전제로 한다."""
+        """purchase / impression (노출 단위 참고 지표).
+
+        노출된 상품만 구매가 발생한다는 계약을 전제로 한다.
+        """
         return self.purchases / self.impressions if self.impressions else 0.0
 
     @property

@@ -3,6 +3,9 @@
 흐름: 사용자 버킷 할당(해시) → 팔별 전략으로 추천 → 시뮬레이터 respond로 반응 생성
 → FeedbackSink에 피드백 → 팔별 CTR/CVR 집계 → 유의성 검정.
 
+- 유의성 검정은 사용자 단위(클릭·구매한 사용자 / 배정된 사용자)로 한다. 버킷 배정 단위가
+  사용자라서 독립인 관측도 사용자다 (src/abtest/stats.py, decisions.md "A/B 검정 단위").
+
 - 전략은 이름으로 받는다 (계약 src/contracts/pipeline.py의 STRATEGY_*와 같은 이름).
   첫 번째 전략이 control, 나머지가 treatment다.
 - 시뮬레이터는 계약 UserSimulator Protocol만 만족하면 된다. A의 실제 시뮬레이터가
@@ -23,6 +26,7 @@ from src.abtest.significance import ProportionTest, compare_proportions
 from src.abtest.stats import ArmResult, add_events
 from src.common.config import get_config
 from src.contracts.pipeline import FeedbackSink, Recommender
+from src.contracts.schemas import EventType
 from src.contracts.simulator import UserSimulator
 
 logger = logging.getLogger(__name__)
@@ -65,6 +69,10 @@ class ABReport:
                     "views": a.views,
                     "carts": a.carts,
                     "purchases": a.purchases,
+                    "viewers": a.viewers,
+                    "buyers": a.buyers,
+                    "user_ctr": a.user_ctr,
+                    "user_cvr": a.user_cvr,
                     "ctr": a.ctr,
                     "cvr": a.cvr,
                     "exploration_rate": a.exploration_rate,
@@ -122,6 +130,8 @@ class ABRunner:
             raise ValueError("requests가 비어 있다.")
         results = {name: ArmResult(name=name) for name in self._arms}
         users: dict[str, set[str]] = {name: set() for name in self._arms}
+        viewers: dict[str, set[str]] = {name: set() for name in self._arms}
+        buyers: dict[str, set[str]] = {name: set() for name in self._arms}
         started = min(r.now for r in requests)
         ended = max(r.now for r in requests)
 
@@ -138,27 +148,34 @@ class ABRunner:
             s.exploration_items += sum(1 for item in rec.items if item.is_exploration)
             users[arm].add(req.user_id)
             add_events(s, events)
+            for event in events:
+                if event.event_type is EventType.VIEW:
+                    viewers[arm].add(req.user_id)
+                elif event.event_type is EventType.PURCHASE:
+                    buyers[arm].add(req.user_id)
             logger.debug("A/B %s: %s -> %s (%d events)", req.user_id, arm, len(ids), len(events))
 
         for name, s in results.items():
             s.users = len(users[name])
+            s.viewers = len(viewers[name])
+            s.buyers = len(buyers[name])
 
         control = results[self._arms[0]]
         comparisons: list[ProportionTest] = []
         for name in self._arms[1:]:
             t = results[name]
             for metric, succ_c, succ_t in (
-                ("ctr", control.views, t.views),
-                ("cvr", control.purchases, t.purchases),
+                ("user_ctr", control.viewers, t.viewers),
+                ("user_cvr", control.buyers, t.buyers),
             ):
-                if control.impressions and t.impressions:
+                if control.users and t.users:
                     comparisons.append(
                         compare_proportions(
                             metric,
                             succ_c,
-                            control.impressions,
+                            control.users,
                             succ_t,
-                            t.impressions,
+                            t.users,
                             test=self._test,
                             confidence=self._confidence,
                         )
@@ -186,12 +203,19 @@ def format_report(report: ABReport) -> str:
         f"{'Metric':<12}" + "".join(f"{a.name:>14}" for a in report.arms) + f"{'Lift':>10}",
         "-" * 48,
     ]
-    for label, getter in (("CTR", "ctr"), ("CVR", "cvr"), ("MAB Explor.", "exploration_rate")):
+    rows = (
+        ("CTR(사용자)", "user_ctr"),
+        ("CVR(사용자)", "user_cvr"),
+        ("CTR(노출)", "ctr"),
+        ("CVR(노출)", "cvr"),
+        ("MAB Explor.", "exploration_rate"),
+    )
+    for label, getter in rows:
         row = f"{label:<12}" + "".join(f"{getattr(a, getter):>13.1%}" for a in report.arms)
         lift = next((c for c in report.comparisons if c.metric == getter), None)
         row += f"{lift.lift:>+9.0%}" if lift else f"{'-':>10}"
         lines.append(row)
-    lines += ["", "통계적 유의성:"]
+    lines += ["", "통계적 유의성 (사용자 단위, 클릭·구매한 사용자 / 배정된 사용자):"]
     for c in report.comparisons:
         sig = "유의함" if c.significant else "유의하지 않음"
         lines.append(

@@ -61,7 +61,9 @@ recommendation:
     epsilon: 0.1                   # (TBD)
     cold_start_min_events: 5       # (명세) 이력 5개 미만은 인기+트렌딩
     new_item_days: 7               # (명세) 등록 7일 이내 노출 보장
+    new_item_candidates: 20        # (팀) 후보 생성 뒤 더하는 신규 상품 수. 0이면 끔 (decisions.md "신규 상품 후보 주입")
   strategy: full_pipeline      # (명세) config로 전략 교체
+  log_refresh_seconds: 60      # (팀) API가 실시간 이벤트 로그를 이어 읽어 인기·트렌딩·신규 상품 기준 시각을 갱신하는 주기(초). 0이면 끔
   popularity:                  # (팀) 인기·트렌딩 집계. cold start 폴백(D)과 popular 베이스라인(C) 공용
     event_weights: {view: 1.0, cart: 3.0, purchase: 5.0}   # (TBD) impression·search는 집계 제외
     popular_window_days: 7       # (TBD) 인기: as_of 이전 N일 가중 합
