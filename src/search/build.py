@@ -1,6 +1,7 @@
 """상품 임베딩과 FAISS 인덱스 빌드 (오프라인 1회 실행, decisions.md "학습·빌드 분리").
 
     uv run python -m src.search.build
+    uv run python -m src.search.build --save-vectors   # 인덱스 비교용 원본 벡터도 저장
 
 paths.products의 상품을 읽어 이미지(paths.data_dir 기준 image_path)와 텍스트를 임베딩하고,
 search.product_text_weight로 섞은 벡터를 paths.index_dir에 저장한다.
@@ -19,7 +20,7 @@ from PIL import Image
 from src.common.config import get_config, get_path
 from src.contracts.schemas import Product
 from src.search.embedding import ClipEmbedder, Embedder, l2_normalize
-from src.search.index import VectorIndex, build_index
+from src.search.index import VECTORS_FILE, VectorIndex, build_index
 from src.search.text import product_title
 
 logger = logging.getLogger(__name__)
@@ -49,7 +50,9 @@ def build_product_vectors(
     return vectors, len(with_image)
 
 
-def build(config: dict[str, Any], output_dir: Path | None = None) -> VectorIndex:
+def build(
+    config: dict[str, Any], output_dir: Path | None = None, save_vectors: bool = False
+) -> VectorIndex:
     from src.serving.catalog import load_catalog  # 카탈로그 로더는 서빙과 같은 것을 쓴다
 
     products = load_catalog(config).all()
@@ -74,17 +77,26 @@ def build(config: dict[str, Any], output_dir: Path | None = None) -> VectorIndex
     out = output_dir or get_path("index_dir", config)
     index.save(out)
     logger.info("검색 인덱스 저장: %s", out)
+    if save_vectors:
+        # 인덱스 종류를 바꿔 비교할 때 상품을 다시 임베딩하지 않도록 원본 벡터를 남긴다
+        np.save(out / VECTORS_FILE, vectors)
+        logger.info("상품 벡터 저장: %s", out / VECTORS_FILE)
     return index
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--output-dir", type=Path, default=None)
+    parser.add_argument(
+        "--save-vectors",
+        action="store_true",
+        help="인덱스 비교(src.search.compare_index)용 상품 벡터도 저장",
+    )
     args = parser.parse_args()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
-    build(get_config(), args.output_dir)
+    build(get_config(), args.output_dir, save_vectors=args.save_vectors)
 
 
 if __name__ == "__main__":
