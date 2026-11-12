@@ -18,7 +18,7 @@ split은 정답 조건 단위로 valid/test를 나눈다. 튜닝은 valid로만 
 import hashlib
 import logging
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -31,6 +31,7 @@ from src.common.config import get_config, get_path
 from src.common.seed import make_rng
 from src.contracts.schemas import Product
 from src.search.queries import (
+    CATEGORY_EQUIVALENTS,
     CATEGORY_SYNONYMS,
     COLOR_SYNONYMS,
     GROUP_SYNONYMS,
@@ -94,13 +95,31 @@ def _group_text(key: GroupKey) -> str:
     return " ".join(v for v in (l1, color, category) if v)
 
 
+def _canonical(category: str) -> str:
+    """같은 상품군으로 보는 카테고리를 대표 이름으로 바꾼다 (queries.CATEGORY_EQUIVALENTS)."""
+    return CATEGORY_EQUIVALENTS.get(category, category)
+
+
+def product_categories(p: Product) -> set[str]:
+    """정답 판정에 쓰는 상품 카테고리: l1·l2·l3와 l3의 대표 카테고리."""
+    return {p.category_l1, p.category_l2, p.category_l3, _canonical(p.category_l3)}
+
+
+def catalog_categories(products: Sequence[Product]) -> frozenset[str]:
+    """카탈로그에 실제로 있는 카테고리 이름 (l1·l2·l3)."""
+    return frozenset(c for p in products for c in (p.category_l1, p.category_l2, p.category_l3))
+
+
 def attribute_groups(products: Sequence[Product]) -> dict[GroupKey, list[str]]:
-    """색상×카테고리(l2·l3), l1×색상×카테고리 조합별 정답 상품 ID."""
+    """색상×카테고리(l2·l3), l1×색상×카테고리 조합별 정답 상품 ID.
+
+    l3가 다른 카테고리와 같은 상품군이면(CATEGORY_EQUIVALENTS) 대표 카테고리의 정답에도 넣는다.
+    """
     groups: dict[GroupKey, set[str]] = defaultdict(set)
     for p in products:
         if not _usable(p.color):
             continue
-        for category in {p.category_l2, p.category_l3}:
+        for category in {p.category_l2, p.category_l3, _canonical(p.category_l3)}:
             if not _usable(category):
                 continue
             groups[(None, p.color, category)].add(p.product_id)
@@ -111,7 +130,7 @@ def attribute_groups(products: Sequence[Product]) -> dict[GroupKey, list[str]]:
 
 def natural_relevant(query: NaturalQuery, products: Sequence[Product]) -> list[str]:
     def ok(p: Product) -> bool:
-        categories = {p.category_l1, p.category_l2, p.category_l3}
+        categories = product_categories(p)
         if query.colors and p.color not in query.colors:
             return False
         return all(categories & c for c in query.categories)
@@ -119,8 +138,16 @@ def natural_relevant(query: NaturalQuery, products: Sequence[Product]) -> list[s
     return sorted(p.product_id for p in products if ok(p))
 
 
-def paraphrase_text(key: GroupKey, rng: np.random.Generator) -> str | None:
-    """조합의 값을 동의어로 바꾼 검색어. 바꿀 수 있는 값이 하나도 없으면 None."""
+def paraphrase_text(
+    key: GroupKey,
+    rng: np.random.Generator,
+    catalog: Collection[str] = frozenset(),
+) -> str | None:
+    """조합의 값을 동의어로 바꾼 검색어. 바꿀 수 있는 값이 하나도 없으면 None.
+
+    catalog: 카탈로그의 카테고리 이름. 동의어가 다른 상품군의 카테고리 이름이면
+    (예: "모자/비니"→"비니"인데 '비니'가 따로 있는 경우) 정답이 어긋나므로 쓰지 않는다.
+    """
     l1, color, category = key
     parts: list[str] = []
     changed = False
@@ -129,7 +156,13 @@ def paraphrase_text(key: GroupKey, rng: np.random.Generator) -> str | None:
         if value is None:
             continue
         # 원래 값과 글자가 겹치는 동의어("카키색"→"카키")는 단어 일치로도 찾을 수 있어 뺀다
-        synonyms = [s for s in table.get(value, ()) if s not in value and value not in s]
+        synonyms = [
+            s
+            for s in table.get(value, ())
+            if s not in value
+            and value not in s
+            and (s not in catalog or _canonical(s) == _canonical(value))
+        ]
         if synonyms:
             parts.append(synonyms[int(rng.integers(len(synonyms)))])
             changed = True
@@ -169,12 +202,13 @@ def build_testset(
         key = keys[i]
         rows.append(("attribute", _split_key(key), _group_text(key), None, groups[key]))
 
+    catalog = catalog_categories(products)
     paraphrased = 0
     for i in rng.permutation(len(keys)):
         if paraphrased >= settings.n_paraphrase:
             break
         key = keys[i]
-        text = paraphrase_text(key, rng)
+        text = paraphrase_text(key, rng, catalog)
         if text is not None:
             rows.append(("paraphrase", _split_key(key), text, None, groups[key]))
             paraphrased += 1
