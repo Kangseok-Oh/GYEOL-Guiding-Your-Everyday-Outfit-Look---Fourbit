@@ -7,6 +7,8 @@ decisions.md "이벤트 로그 재집계". 배치 로그(paths.events)는 만들
 
 API는 recommendation.log_refresh_seconds마다 백그라운드에서 refresh()를 부른다 (src/serving/app.py).
 오프라인 러너는 이벤트를 직접 넘기고 refresh()를 부르지 않아 as_of 기준이 고정된다.
+A/B 시뮬레이션은 실험 이벤트를 파일 대신 extend()로 메모리에 덧붙인다
+(src/recommendation/pipeline.py).
 """
 
 import logging
@@ -120,6 +122,21 @@ class EventLogView:
             if added or reset:
                 self._rebuild()
             return added
+
+    def extend(self, events: pd.DataFrame) -> None:
+        """고정 로그 뷰에 이벤트를 메모리로 덧붙이고 폴백·시계를 다시 만든다 (A/B 시뮬레이션).
+
+        실시간 로그를 읽는 뷰(API)에는 쓰지 않는다. 파일을 다시 읽을 때 덧붙인 이벤트가 사라진다.
+        """
+        if self._live_path is not None:
+            raise RuntimeError("실시간 로그를 읽는 뷰에는 extend()를 쓰지 않는다 (refresh() 사용)")
+        if events.empty:
+            return
+        with self._lock:
+            new = events[LOG_COLUMNS]
+            live = self._live
+            self._live = new if live is None else pd.concat([live, new], ignore_index=True)
+            self._rebuild()
 
     def _read_live(self) -> tuple[int, bool]:
         """새로 읽은 이벤트 수와, 로그가 줄어 이전 실시간 이벤트를 버렸는지를 돌려준다."""
