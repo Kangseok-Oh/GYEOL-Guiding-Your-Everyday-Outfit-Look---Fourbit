@@ -1,3 +1,4 @@
+import copy
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -107,3 +108,64 @@ def test_events_from_frame_reads_parquet_nulls(tmp_path: Path, pids: list[str]) 
 def test_naive_as_of_is_rejected(pids: list[str]) -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         OfflineRunner.from_events(get_config(), _events(pids), datetime(2026, 11, 3))
+
+
+def _ingest(runner: OfflineRunner, rows: list[dict[str, object]]) -> None:
+    runner.services.feature_store.ingest(events_from_frame(pd.DataFrame(rows)))
+
+
+def _popular(runner: OfflineRunner, user: str = "U9") -> list[str]:
+    result = runner.services.recommender.recommend(user, 10)
+    return [i.product_id for i in result.items if i.reason is Reason.POPULAR]
+
+
+def test_ingested_events_reach_features_immediately(pids: list[str]) -> None:
+    """A/B 실험 이벤트는 다음 추천부터 피처에 반영된다 (cold start → 3-Stage)."""
+    runner = OfflineRunner.from_events(get_config(), _events(pids), AS_OF)
+    runner.advance(AS_OF + timedelta(minutes=1))
+    _ingest(runner, _views("U2", pids[10:13], AS_OF + timedelta(minutes=1), session="S3"))
+    assert runner.services.feature_store.get("U2").n_events_total == 5
+    result = runner.services.recommender.recommend("U2", 10, with_trace=True)
+    assert result.trace is not None and len(result.trace.candidates) > 0
+
+
+def test_popularity_follows_simulation_every_refresh_interval(pids: list[str]) -> None:
+    config = copy.deepcopy(get_config())
+    config["recommendation"]["log_refresh_seconds"] = 60
+    runner = OfflineRunner.from_events(config, _events(pids), AS_OF)
+    assert pids[100] not in _popular(runner)
+
+    _ingest(runner, _views("U5", [pids[100]] * 30, AS_OF + timedelta(seconds=1)))
+    runner.advance(AS_OF + timedelta(seconds=40))  # 재집계 주기 전
+    assert pids[100] not in _popular(runner)
+    runner.advance(AS_OF + timedelta(hours=1))  # 1분 간격 30건이 모두 지난 시각
+    assert _popular(runner)[0] == pids[100]
+    assert runner.now() == AS_OF + timedelta(hours=1)
+
+
+def test_events_after_simulation_time_are_not_counted(pids: list[str]) -> None:
+    """반응 이벤트가 시뮬레이션 시각보다 뒤여도 인기 집계·신규 상품 기준은 시각을 넘지 않는다."""
+    runner = OfflineRunner.from_events(get_config(), _events(pids), AS_OF)
+    _ingest(runner, _views("U5", [pids[100]] * 30, AS_OF + timedelta(hours=1)))
+    now = AS_OF + timedelta(minutes=2)
+    runner.advance(now)
+    assert pids[100] not in _popular(runner)
+    assert runner.services.event_log.now() == now
+
+
+def test_refresh_off_when_interval_is_zero(pids: list[str]) -> None:
+    config = copy.deepcopy(get_config())
+    config["recommendation"]["log_refresh_seconds"] = 0
+    runner = OfflineRunner.from_events(config, _events(pids), AS_OF)
+    _ingest(runner, _views("U5", [pids[100]] * 30, AS_OF + timedelta(seconds=1)))
+    runner.advance(AS_OF + timedelta(days=1))
+    assert pids[100] not in _popular(runner)
+
+
+def test_simulation_time_cannot_go_back(pids: list[str]) -> None:
+    runner = OfflineRunner.from_events(get_config(), _events(pids), AS_OF)
+    with pytest.raises(ValueError, match="as_of 이후"):
+        runner.advance(AS_OF - timedelta(seconds=1))
+    runner.advance(AS_OF + timedelta(hours=1))
+    with pytest.raises(ValueError, match="되돌릴 수 없다"):
+        runner.advance(AS_OF + timedelta(minutes=1))
