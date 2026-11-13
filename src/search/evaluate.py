@@ -19,7 +19,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 from PIL import Image
@@ -29,8 +29,12 @@ from src.common.latency import summarize_ms
 from src.common.seed import make_rng
 from src.contracts.schemas import Product
 from src.search.embedding import Embedder, l2_normalize
+from src.search.fusion import FusionSettings, rrf_fuse
 from src.search.index import VectorIndex
 from src.search.testset import SearchQuery, augment_query_image, load_testset
+
+if TYPE_CHECKING:
+    from src.search.bm25 import Bm25SearchEngine
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +217,15 @@ def sweep(
     return rows
 
 
+def _load_bm25(index_dir: Path, products: Sequence[Product]) -> "Bm25SearchEngine":
+    """빌드가 저장한 BM25 인덱스를 쓰고, 없으면 카탈로그로 새로 만든다."""
+    from src.search.bm25 import BM25_DIR, Bm25SearchEngine
+
+    if (index_dir / BM25_DIR).is_dir():
+        return Bm25SearchEngine.load(index_dir / BM25_DIR)
+    return Bm25SearchEngine(products)
+
+
 def _parse_ints(value: str) -> list[int]:
     return [int(x) for x in value.split(",") if x.strip()]
 
@@ -318,15 +331,31 @@ def main() -> None:
 
     # 최종 평가: 앞 10개를 warm-up으로 치고 나머지 쿼리의 벡터 검색 시간으로 p95를 잰다
     w = float(config["search"]["hybrid_text_weight"])
-    ranked, lat_ms, kinds_out = run_vectors(index, vectors, w, args.k)
+    fusion = FusionSettings.from_config(config)
+    n = max(fusion.candidates, args.k) if fusion.enabled else args.k
+    vec_ranked, lat_ms, kinds_out = run_vectors(index, vectors, w, n)
+    ranked = [r[: args.k] for r in vec_ranked]
     samples = lat_ms[10:] if len(lat_ms) > 10 else lat_ms
+    if fusion.enabled:
+        # 서빙과 같은 규칙: 텍스트 전용 쿼리만 BM25와 결합 (src/search/fusion.py)
+        clip_only = score(ranked, relevant, kinds_out, [], k=args.k)
+        logger.info("[%s] CLIP 단독 MRR %.3f NDCG %.3f", args.split,
+                    clip_only["mrr"], clip_only["ndcg_at_10"])  # fmt: skip
+        bm25 = _load_bm25(index_path, products)
+        for i, q in enumerate(inputs):
+            if q.text is not None and q.image is None:
+                text_ids = [h.product_id for h in bm25.search(q.text, None, n)]
+                hits = rrf_fuse(vec_ranked[i], text_ids, fusion.bm25_weight, fusion.rrf_k, args.k)
+                ranked[i] = [h.product_id for h in hits]
     report = score(ranked, relevant, kinds_out, lat_ms, k=args.k)
     report["p95_ms"] = summarize_ms(samples).p95_ms
+    report["fusion"] = fusion.enabled
     logger.info(
-        "[%s] MRR %.3f NDCG %.3f (벡터 검색 p95 %.1fms, %d쿼리)",
+        "[%s] MRR %.3f NDCG %.3f (%s, 벡터 검색 p95 %.1fms, %d쿼리)",
         args.split,
         report["mrr"],
         report["ndcg_at_10"],
+        "BM25+CLIP 결합" if fusion.enabled else "CLIP",
         report["p95_ms"],
         len(samples),
     )
