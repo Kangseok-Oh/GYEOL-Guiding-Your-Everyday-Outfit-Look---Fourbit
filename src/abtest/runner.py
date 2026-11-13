@@ -3,6 +3,12 @@
 흐름: 사용자 버킷 할당(해시) → 팔별 전략으로 추천 → 시뮬레이터 respond로 반응 생성
 → FeedbackSink에 피드백 → 팔별 CTR/CVR 집계 → 유의성 검정.
 
+- 실험 중 반응은 feature_store(FeatureStore)에 넣어 세션 클릭·최근 조회가 다음 추천에 바로
+  반영되게 한다. 오프라인 러너(src/recommendation/pipeline.py)로 실험하면 그 러너의
+  services.feature_store·feedback_sink·get_recommender(name)와 advance를 넘긴다. 추천기가 읽는
+  메모리 스토어와 같은 인스턴스라 Redis·실시간 로그(data/live)는 건드리지 않는다.
+- advance를 넘기면 요청마다 시뮬레이션 시각(req.now)으로 러너 시계를 옮긴다. 시계는 앞으로만
+  가므로 요청은 시각순으로 처리한다. as_of(leakage 기준)는 recommend()에 넘기지 않는다.
 - 유의성 검정은 사용자 단위(클릭·구매한 사용자 / 배정된 사용자)로 한다. 버킷 배정 단위가
   사용자라서 독립인 관측도 사용자다 (src/abtest/stats.py, decisions.md "A/B 검정 단위").
 
@@ -15,7 +21,7 @@
 """
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -25,6 +31,7 @@ from src.abtest.buckets import assign_arm
 from src.abtest.significance import ProportionTest, compare_proportions
 from src.abtest.stats import ArmResult, add_events
 from src.common.config import get_config
+from src.contracts.features import FeatureStore
 from src.contracts.pipeline import FeedbackSink, Recommender
 from src.contracts.schemas import EventType
 from src.contracts.simulator import UserSimulator
@@ -107,6 +114,8 @@ class ABRunner:
         *,
         experiment: str,
         feedback: FeedbackSink | None = None,
+        feature_store: FeatureStore | None = None,
+        advance: Callable[[AwareDatetime], None] | None = None,
         n_items: int = 50,
         test: str | None = None,
         confidence: float | None = None,
@@ -119,6 +128,8 @@ class ABRunner:
         self._simulator = simulator
         self._experiment = experiment
         self._feedback = feedback
+        self._feature_store = feature_store
+        self._advance = advance
         self._n_items = n_items
         self._test = test or cfg.get("test", "chi_square")
         self._confidence = float(confidence or cfg.get("confidence_level", 0.95))
@@ -135,11 +146,17 @@ class ABRunner:
         started = min(r.now for r in requests)
         ended = max(r.now for r in requests)
 
-        for req in requests:
+        # 시계는 앞으로만 가고 앞선 반응이 뒤 추천에 반영되므로 시각순으로 처리한다
+        # (같은 시각은 입력 순서)
+        for req in sorted(requests, key=lambda r: r.now):
+            if self._advance is not None:
+                self._advance(req.now)
             arm = assign_arm(self._experiment, req.user_id, self._arms)
             rec = self._recommenders[arm].recommend(req.user_id, self._n_items)
             ids = [item.product_id for item in rec.items]
             events = self._simulator.respond(req.user_id, ids, req.now)
+            if self._feature_store is not None:
+                self._feature_store.ingest(events)
             if self._feedback is not None:
                 self._feedback.observe(events)
 

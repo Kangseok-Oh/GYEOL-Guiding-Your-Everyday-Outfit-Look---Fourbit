@@ -250,3 +250,81 @@ def test_runner_rejects_too_few_strategies() -> None:
 def test_runner_rejects_empty_requests() -> None:
     with pytest.raises(ValueError):
         _runner().run([])
+
+
+# --- FeatureStore 반영 · 시뮬레이션 시계 ---
+
+
+class _Store:
+    """ingest한 이벤트를 사용자별로 모아 두는 최소 FeatureStore."""
+
+    def __init__(self) -> None:
+        self.events: dict[str, list[Event]] = {}
+
+    def get(self, user_id: str) -> object:
+        return self.events.get(user_id, [])
+
+    def ingest(self, events: list[Event]) -> None:
+        for e in events:
+            self.events.setdefault(e.user_id, []).append(e)
+
+
+class _SessionAwareRecommender:
+    """스토어에 이 사용자의 이벤트가 있으면(= 앞선 반응이 반영되면) 다른 목록을 준다."""
+
+    def __init__(self, name: str, store: _Store) -> None:
+        self.name = name
+        self._store = store
+        self.seen_history: list[int] = []
+
+    def recommend(
+        self,
+        user_id: str,
+        n: int,
+        as_of: datetime | None = None,
+        with_trace: bool = False,
+    ) -> RecommendationResult:
+        assert as_of is None  # as_of는 leakage 기준이라 러너가 넘기지 않는다
+        history = len(self._store.events.get(user_id, []))
+        self.seen_history.append(history)
+        pids = ["P0000000101"] if history else ["P0000000001"]
+        items = [
+            RecommendedItem(product_id=p, score=1.0, reason=Reason.POPULAR, is_exploration=False)
+            for p in pids
+        ]
+        return RecommendationResult(
+            user_id=user_id, strategy=self.name, items=items[:n], session=SessionState()
+        )
+
+
+def test_runner_ingests_reactions_so_next_round_sees_them() -> None:
+    store = _Store()
+    recs = {name: _SessionAwareRecommender(name, store) for name in ("control", "treatment")}
+    runner = ABRunner(
+        recs, _LikedOnlySimulator(), experiment="exp1", feature_store=store, n_items=1
+    )
+    runner.run([ABRequest("U00004", T0), ABRequest("U00004", T0 + timedelta(hours=1))])
+    arm = next(r for r in recs.values() if r.seen_history)
+    assert arm.seen_history[0] == 0  # 첫 라운드: 이력 없음
+    assert arm.seen_history[1] > 0  # 두 번째 라운드: 첫 라운드 반응이 피처에 반영됨
+    assert all(e.user_id == "U00004" for e in store.events["U00004"])
+
+
+def test_runner_advances_clock_in_time_order() -> None:
+    times: list[datetime] = []
+    requests = [ABRequest(f"U{i:05d}", T0 + timedelta(hours=h)) for i, h in enumerate((3, 1, 2))]
+    report = _runner_with(advance=times.append).run(requests)
+    assert times == sorted(r.now for r in requests)
+    assert report.started_at == T0 + timedelta(hours=1)
+
+
+def _runner_with(**kwargs: object) -> ABRunner:
+    control = _FixedRecommender("control", ["P0000000001"])
+    treatment = _FixedRecommender("treatment", ["P0000000101"])
+    return ABRunner(
+        {"control": control, "treatment": treatment},
+        _LikedOnlySimulator(),
+        experiment="exp1",
+        n_items=1,
+        **kwargs,  # type: ignore[arg-type]
+    )
