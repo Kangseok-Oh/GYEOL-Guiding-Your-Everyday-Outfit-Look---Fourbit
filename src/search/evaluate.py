@@ -5,6 +5,9 @@
     uv run python -m src.search.evaluate --split test --bm25     # BM25 베이스라인과 비교
 
 - 튜닝(--tune)은 valid split만 쓴다. test는 최종 보고 전용이다.
+- 최종 평가의 `p95_ms`는 서빙과 같은 검색 엔진의 `search()` 한 건 전체 시간이다 (쿼리 인코딩 +
+  벡터 검색 + BM25 + 결합). 대시보드가 이 값을 응답 시간 목표와 비교한다. 벡터 검색만 잰 시간은
+  `vector_p95_ms`에 따로 남긴다. 스윕(--tune)의 `p95_ms`는 벡터 검색 시간이다.
 - 쿼리 임베딩은 한 번만 계산해 두고 스윕에서는 인덱스 파라미터(nprobe·efSearch)와
   하이브리드 가중치만 바꾼다. product_text_weight는 상품 벡터를 바꾸므로
   인덱스를 다시 빌드해야 해서 이 스크립트 범위 밖이다.
@@ -13,6 +16,7 @@
 """
 
 import argparse
+import itertools
 import json
 import logging
 import time
@@ -25,11 +29,12 @@ import numpy as np
 from PIL import Image
 
 from src.common.config import get_config, get_path
-from src.common.latency import summarize_ms
+from src.common.latency import LatencyReport, measure_latency, summarize_ms
 from src.common.seed import make_rng
 from src.contracts.schemas import Product
+from src.contracts.search import SearchEngine
 from src.search.embedding import Embedder, l2_normalize
-from src.search.fusion import FusionSettings, rrf_fuse
+from src.search.fusion import FusionSearchEngine, FusionSettings, rrf_fuse
 from src.search.index import VectorIndex
 from src.search.testset import SearchQuery, augment_query_image, load_testset
 
@@ -154,6 +159,30 @@ def run_vectors(
         ranked.append([pid for pid, _ in hits])
         kinds.append(qv.kind)
     return ranked, lat_ms, kinds
+
+
+def measure_search_latency(
+    engine: SearchEngine,
+    queries: Sequence[QueryInput],
+    k: int,
+    warmup_calls: int,
+    measured_calls: int,
+) -> LatencyReport:
+    """검색 엔진 `search()` 한 건 전체 시간을 잰다 (쿼리 인코딩 + 벡터 검색 + BM25 + 결합).
+
+    쿼리 종류가 한쪽으로 몰리지 않게 고정 시드로 섞은 순서로 돌려 쓴다. warm-up 호출은
+    측정에서 뺀다 (src/common/latency.py, AGENTS.md 8장).
+    """
+    if not queries:
+        raise ValueError("응답 시간을 잴 쿼리가 없다.")
+    order = make_rng("search-eval-latency").permutation(len(queries))
+    cycle = itertools.cycle(queries[int(i)] for i in order)
+
+    def call() -> None:
+        q = next(cycle)
+        engine.search(q.text, q.image, k)
+
+    return measure_latency(call, warmup_calls, measured_calls)
 
 
 def score(
@@ -288,6 +317,7 @@ def main() -> None:
         )
 
     from src.search.embedding import ClipEmbedder
+    from src.search.engine import ClipSearchEngine
     from src.search.index import INDEX_FILE
 
     index_path = get_path("index_dir", config)
@@ -329,13 +359,14 @@ def main() -> None:
             args.out.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
         return
 
-    # 최종 평가: 앞 10개를 warm-up으로 치고 나머지 쿼리의 벡터 검색 시간으로 p95를 잰다
+    # 최종 평가: 지표는 미리 계산한 쿼리 벡터로 내고, 응답 시간은 서빙과 같은 엔진으로 따로 잰다
     w = float(config["search"]["hybrid_text_weight"])
     fusion = FusionSettings.from_config(config)
     n = max(fusion.candidates, args.k) if fusion.enabled else args.k
     vec_ranked, lat_ms, kinds_out = run_vectors(index, vectors, w, n)
     ranked = [r[: args.k] for r in vec_ranked]
     samples = lat_ms[10:] if len(lat_ms) > 10 else lat_ms
+    engine: SearchEngine = ClipSearchEngine(embedder, index, w)
     if fusion.enabled:
         # 서빙과 같은 규칙: 텍스트 전용 쿼리만 BM25와 결합 (src/search/fusion.py)
         clip_only = score(ranked, relevant, kinds_out, [], k=args.k)
@@ -347,17 +378,25 @@ def main() -> None:
                 text_ids = [h.product_id for h in bm25.search(q.text, None, n)]
                 hits = rrf_fuse(vec_ranked[i], text_ids, fusion.bm25_weight, fusion.rrf_k, args.k)
                 ranked[i] = [h.product_id for h in hits]
+        engine = FusionSearchEngine(engine, bm25, fusion)
+    lat_cfg = config["latency"]
+    latency = measure_search_latency(
+        engine, inputs, args.k, int(lat_cfg["warmup_calls"]), int(lat_cfg["measured_calls"])
+    )
     report = score(ranked, relevant, kinds_out, lat_ms, k=args.k)
-    report["p95_ms"] = summarize_ms(samples).p95_ms
+    report["p95_ms"] = latency.p95_ms
+    report["p50_ms"] = latency.p50_ms
+    report["vector_p95_ms"] = summarize_ms(samples).p95_ms
     report["fusion"] = fusion.enabled
     logger.info(
-        "[%s] MRR %.3f NDCG %.3f (%s, 벡터 검색 p95 %.1fms, %d쿼리)",
+        "[%s] MRR %.3f NDCG %.3f (%s, 검색 p95 %.1fms / p50 %.1fms, 벡터 검색만 p95 %.1fms)",
         args.split,
         report["mrr"],
         report["ndcg_at_10"],
         "BM25+CLIP 결합" if fusion.enabled else "CLIP",
         report["p95_ms"],
-        len(samples),
+        report["p50_ms"],
+        report["vector_p95_ms"],
     )
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)

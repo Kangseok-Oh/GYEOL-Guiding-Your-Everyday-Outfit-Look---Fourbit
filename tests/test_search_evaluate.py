@@ -5,8 +5,11 @@ import pytest
 from PIL import Image
 
 from src.contracts.schemas import Product
+from src.contracts.search import SearchHit
 from src.search.evaluate import (
+    QueryInput,
     QueryVectors,
+    measure_search_latency,
     mix_query_vector,
     query_inputs,
     run_vectors,
@@ -98,6 +101,41 @@ def test_run_vectors_returns_ranked_and_kinds() -> None:
     assert ranked == [["P2", "P1"], ["P2", "P1"]]
     assert kinds == ["natural", "image"]
     assert len(lat) == 2 and all(x >= 0 for x in lat)
+
+
+class RecordingEngine:
+    """SearchEngine 흉내 — 호출된 검색어를 기록한다."""
+
+    def __init__(self) -> None:
+        self.texts: list[str | None] = []
+
+    def search(self, text: str | None, image: Image.Image | None, k: int) -> list[SearchHit]:
+        self.texts.append(text)
+        return []
+
+
+def test_measure_search_latency_calls_engine_per_query() -> None:
+    queries = [
+        QueryInput(kind="natural", text=f"q{i}", image=None, relevant_ids=()) for i in range(3)
+    ]
+    engine = RecordingEngine()
+    report = measure_search_latency(engine, queries, k=10, warmup_calls=2, measured_calls=5)
+    assert report.n_calls == 5  # warm-up 2회는 측정에서 뺀다
+    assert len(engine.texts) == 7
+    assert set(engine.texts) == {"q0", "q1", "q2"}  # 쿼리를 돌려 가며 모두 쓴다
+    assert report.p95_ms >= 0
+
+
+def test_measure_search_latency_is_deterministic_and_rejects_empty() -> None:
+    queries = [
+        QueryInput(kind="natural", text=f"q{i}", image=None, relevant_ids=()) for i in range(5)
+    ]
+    first, second = RecordingEngine(), RecordingEngine()
+    measure_search_latency(first, queries, k=10, warmup_calls=0, measured_calls=5)
+    measure_search_latency(second, queries, k=10, warmup_calls=0, measured_calls=5)
+    assert first.texts == second.texts  # 고정 시드로 섞어 순서가 재현된다
+    with pytest.raises(ValueError):
+        measure_search_latency(first, [], k=10, warmup_calls=0, measured_calls=1)
 
 
 def test_score_groups_by_kind() -> None:

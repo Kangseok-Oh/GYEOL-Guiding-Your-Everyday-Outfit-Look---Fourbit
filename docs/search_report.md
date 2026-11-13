@@ -19,7 +19,7 @@
 | 분할 | 정답 조건(색상·카테고리) 해시로 valid/test 고정 배정. **인덱스 선택·튜닝은 valid, 보고는 test** (AGENTS.md 8장) |
 | 지표 | `src/evaluation/metrics.py`의 `mrr`, `ndcg_at_k` (k=10, 정답 여부 이진) |
 | 시드 | `seed: 42` (테스트셋 생성·분할) |
-| 응답 시간 | 쿼리 벡터의 FAISS 검색 시간만 (쿼리 인코딩·API 제외), warm-up 10회 제외 p95. API 종단 p95는 B↔D 통합 때 `src.serving.benchmark`로 잰다 |
+| 응답 시간 | 인덱스 비교(2장)는 쿼리 벡터의 FAISS 검색 시간만 잰다 (쿼리 인코딩 제외). 최종 지표(4장)와 평가 결과 파일의 `p95_ms`는 검색 엔진 `search()` 한 건 전체 시간이다 (쿼리 인코딩 포함, warm-up 10회 후 100회). API 종단 p95는 B↔D 통합 때 `src.serving.benchmark`로 잰다 |
 | 하드웨어 | Linux 컨테이너, CPU 2코어, RAM 7GB, GPU 없음 (torch CPU) |
 
 지표 정의 (쿼리 q마다, 정답이 없는 쿼리는 평균에서 뺀다)
