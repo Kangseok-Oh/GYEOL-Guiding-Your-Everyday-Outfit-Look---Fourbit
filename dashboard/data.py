@@ -6,6 +6,7 @@ GYEOL_EVAL_DIR 환경 변수로 바꿀 수 있다 (Docker는 ./data만 마운트
 기대하는 파일 형식 (없으면 해당 섹션만 비어 있다고 표시):
 - search_eval.json:    {"mrr": float, "ndcg_at_10": float, "p95_ms": float,
                         "per_query_type": {"attribute": {"mrr": ...}, ...}}
+                        p95_ms는 검색 엔진 한 건 전체 시간이다 (쿼리 인코딩 포함, HTTP 제외).
 - recommend_eval.json: {"<전략명>": {"hitrate_at_50": float, "ndcg_at_50": float,
                         "coverage": float, "p95_ms": float}, ...}
 - abtest_report.json:  src/abtest/runner.py ABReport.to_dict() 출력 그대로
