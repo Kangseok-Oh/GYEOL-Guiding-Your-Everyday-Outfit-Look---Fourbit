@@ -11,8 +11,10 @@ import numpy as np
 from PIL import Image
 
 from src.common.config import get_path
-from src.contracts.search import SearchHit
+from src.contracts.search import SearchEngine, SearchHit
+from src.search.bm25 import BM25_DIR, Bm25SearchEngine
 from src.search.embedding import ClipEmbedder, Embedder, l2_normalize
+from src.search.fusion import FusionSearchEngine, FusionSettings
 from src.search.index import VectorIndex
 
 logger = logging.getLogger(__name__)
@@ -46,17 +48,40 @@ class ClipSearchEngine:
         return l2_normalize(sum(w * v for w, v in parts))  # type: ignore[arg-type]
 
 
-def load_search_engine(config: dict[str, Any]) -> ClipSearchEngine:
-    """paths.index_dir의 인덱스와 search.clip_model로 엔진을 만든다 (서빙에서 호출)."""
-    index = VectorIndex.load(get_path("index_dir", config), config)
+def load_search_engine(config: dict[str, Any]) -> SearchEngine:
+    """paths.index_dir의 인덱스와 search.clip_model로 엔진을 만든다 (서빙에서 호출).
+
+    search.fusion.enabled면 같은 디렉터리의 BM25 인덱스와 결합한다 (src/search/fusion.py).
+    BM25 인덱스가 없으면(결합 기능 전에 만든 인덱스) 경고 후 CLIP만 쓰고, 있는데 상품 목록이
+    벡터 인덱스와 다르면 시작할 때 실패한다.
+    """
+    index_dir = get_path("index_dir", config)
+    index = VectorIndex.load(index_dir, config)
     model = str(config["search"]["clip_model"])
     if index.meta.get("clip_model") != model:
         raise ValueError(
             f"인덱스를 만든 모델({index.meta.get('clip_model')})과 설정 모델({model})이 다르다. "
             "인덱스를 다시 빌드한다: uv run python -m src.search.build"
         )
-    return ClipSearchEngine(
+    clip = ClipSearchEngine(
         embedder=ClipEmbedder.from_config(config),
         index=index,
         hybrid_text_weight=float(config["search"]["hybrid_text_weight"]),
     )
+    settings = FusionSettings.from_config(config)
+    if not settings.enabled:
+        return clip
+    bm25_dir = index_dir / BM25_DIR
+    if not bm25_dir.is_dir():
+        logger.warning(
+            "BM25 인덱스 %s가 없어 CLIP 검색만 쓴다 (빌드: python -m src.search.build)", bm25_dir
+        )
+        return clip
+    bm25 = Bm25SearchEngine.load(bm25_dir)
+    if set(bm25.product_ids) != set(index.product_ids):
+        raise ValueError(
+            f"BM25 인덱스와 벡터 인덱스의 상품 목록이 다르다: {bm25_dir}. "
+            "인덱스를 다시 빌드한다: uv run python -m src.search.build"
+        )
+    logger.info("BM25+CLIP 결합 검색 (bm25_weight=%.2f)", settings.bm25_weight)
+    return FusionSearchEngine(clip, bm25, settings)

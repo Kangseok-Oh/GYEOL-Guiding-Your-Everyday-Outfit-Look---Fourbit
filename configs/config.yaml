@@ -11,6 +11,7 @@ paths:
   products: data/processed/products.parquet    # src/contracts/schemas.py Product
   users: data/processed/users.parquet          # User
   events: data/processed/events.parquet        # Event (시뮬레이터 배치 출력)
+  live_events: data/live/events.jsonl          # Event (POST /api/events로 받은 실시간 이벤트, 한 줄에 하나)
   splits_dir: data/splits      # train/valid/test parquet
   models_dir: models           # models/<model>/v<N>/ + meta.json
   index_dir: models/faiss
@@ -31,9 +32,9 @@ data:
 search:
   default_k: 10                # (명세)
   clip_model: google/siglip-base-patch16-256-multilingual  # decisions.md "한국어 CLIP 모델"
-  index_type: ivf_pq           # (명세) ivf_pq | hnsw
-  nprobe: 16                   # (TBD) 튜닝 대상
-  hnsw_ef_search: 64           # (TBD) 튜닝 대상
+  index_type: hnsw             # (명세) ivf_pq | hnsw. decisions.md "검색 인덱스 HNSW"
+  nprobe: 16                   # (TBD) ivf_pq일 때만
+  hnsw_ef_search: 256          # (팀) valid에서 정확 검색과 top-10 97.6% 일치, 검색 p95 약 1ms
   hnsw_m: 32                   # (TBD) HNSW 이웃 수
   ivf_nlist: 256               # (TBD) IVF 클러스터 수. 벡터가 nlist×39개 미만이면 flat으로 대신함
   pq_m: 64                     # (TBD) PQ 서브벡터 수. 임베딩 차원(768)의 약수
@@ -41,6 +42,11 @@ search:
   text_max_length: 64          # (팀) SigLIP 텍스트 최대 토큰 수 (학습 설정과 같게)
   product_text_weight: 0.5     # (TBD) 상품 벡터 = 텍스트×w + 이미지×(1-w)
   hybrid_text_weight: 0.5      # (TBD) 하이브리드 쿼리 = 텍스트×w + 이미지×(1-w)
+  fusion:                      # (팀) decisions.md "검색 결합". 텍스트 쿼리는 BM25+CLIP을 RRF로 결합
+    enabled: true
+    bm25_weight: 0.3           # valid에서 고름 (0.3~0.7 비교)
+    rrf_k: 60                  # RRF 표준값
+    candidates: 100            # 결합 전에 각 방식이 뽑는 후보 수
   testset:                     # (팀) decisions.md "검색 테스트셋"
     valid_ratio: 0.5           # 정답 조건 단위로 valid(튜닝)/test(최종 보고) 분할
     min_relevant: 1
@@ -60,7 +66,9 @@ recommendation:
     epsilon: 0.1                   # (TBD)
     cold_start_min_events: 5       # (명세) 이력 5개 미만은 인기+트렌딩
     new_item_days: 7               # (명세) 등록 7일 이내 노출 보장
+    new_item_candidates: 20        # (팀) 후보 생성 뒤 더하는 신규 상품 수. 0이면 끔 (decisions.md "신규 상품 후보 주입")
   strategy: full_pipeline      # (명세) config로 전략 교체
+  log_refresh_seconds: 60      # (팀) API가 실시간 이벤트 로그를 이어 읽어 인기·트렌딩·신규 상품 기준 시각을 갱신하는 주기(초). 0이면 끔
   popularity:                  # (팀) 인기·트렌딩 집계. cold start 폴백(D)과 popular 베이스라인(C) 공용
     event_weights: {view: 1.0, cart: 3.0, purchase: 5.0}   # (TBD) impression·search는 집계 제외
     popular_window_days: 7       # (TBD) 인기: as_of 이전 N일 가중 합
@@ -101,3 +109,17 @@ continuous_training:
 abtest:
   confidence_level: 0.95       # (명세) 95% 신뢰구간
   test: chi_square             # (명세) chi_square | z_test
+  # 실험 실행 (python -m src.abtest.experiment). B만 쓴다
+  experiment: strategy_compare
+  strategies: [popular, full_pipeline]   # 첫 번째가 control (src/contracts/pipeline.py STRATEGY_*)
+  n_users: 1000
+  rounds: 3                    # 사용자당 요청 횟수
+  interval_minutes: 60         # 라운드 간격 (시뮬레이션 시각)
+  n_items: 50                  # 요청당 추천 수 (명세 HitRate@50과 맞춤)
+  simulator: category_affinity # 임시 시뮬레이터. A 시뮬레이터가 들어오면 "모듈:함수"로 바꾼다
+  affinity_simulator:          # 임시 시뮬레이터 반응 확률 (src/abtest/simulator.py)
+    base_ctr: 0.01             # 1위 상품, 관심 없는 중분류일 때 클릭 확률 (50개 목록에서 사용자 CTR이 포화되지 않게)
+    position_decay: 0.1        # 순위가 내려갈수록 클릭 확률 감소
+    affinity_boost: 4.0        # 관심도 1.0인 중분류는 클릭 확률 5배
+    cart_rate: 0.4             # 클릭 → 장바구니 (로그 0.42)
+    purchase_rate: 0.6         # 장바구니 → 구매 (로그 0.63)

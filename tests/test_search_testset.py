@@ -9,7 +9,7 @@ from PIL import Image
 
 from src.common.config import get_config
 from src.contracts.schemas import Product
-from src.search.queries import NaturalQuery
+from src.search.queries import NATURAL_QUERIES, NaturalQuery
 from src.search.testset import (
     SearchTestsetSettings,
     assign_split,
@@ -87,6 +87,33 @@ def test_paraphrase_changes_words_but_not_meaning() -> None:
     assert text is not None
     assert "검은색" not in text and "스웨터" not in text
     assert paraphrase_text((None, "투명", "물병"), rng) is None
+
+
+def test_equivalent_categories_count_as_relevant() -> None:
+    # H&M 매핑의 '원피스'(슬립 드레스)는 드레스를 찾는 검색어의 정답에도 들어간다
+    products = [*PRODUCTS, _p(8, "검은색", "란제리/타이츠", "원피스")]
+    groups = attribute_groups(products)
+    assert groups[(None, "검은색", "드레스")] == ["P4", "P8"]
+    assert groups[(None, "검은색", "원피스")] == ["P8"]
+    q = NaturalQuery("검은 원피스", (frozenset({"드레스"}),), frozenset({"검은색"}))
+    assert natural_relevant(q, products) == ["P4", "P8"]
+
+
+def test_paraphrase_skips_synonym_that_names_another_category() -> None:
+    rng = np.random.default_rng(0)
+    key = (None, "투명", "구두")
+    assert paraphrase_text(key, rng) is not None
+    # 동의어가 모두 카탈로그의 다른 카테고리 이름이면 바꿀 수 없다
+    assert paraphrase_text(key, rng, frozenset({"구두", "펌프스", "하이힐"})) is None
+    # 같은 상품군(CATEGORY_EQUIVALENTS)이면 카테고리 이름이어도 동의어로 쓴다
+    text = paraphrase_text((None, "투명", "드레스"), rng, frozenset({"드레스", "원피스"}))
+    assert text == "투명 원피스"
+
+
+def test_natural_queries_have_no_attribute_only_conditions() -> None:
+    # 카테고리가 아닌 속성("롱", "반팔")으로는 정답을 정할 수 없어 자연어 검색어에 쓰지 않는다
+    words = {c for q in NATURAL_QUERIES for s in q.categories for c in s}
+    assert not words & {"롱", "숏", "데님", "와이드", "린넨", "브이넥", "반팔"}
 
 
 def test_build_testset_relevance_matches_rules() -> None:

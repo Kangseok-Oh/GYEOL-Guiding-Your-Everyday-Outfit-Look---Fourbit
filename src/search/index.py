@@ -14,6 +14,7 @@ logger = logging.getLogger(__name__)
 INDEX_FILE = "products.faiss"
 IDS_FILE = "product_ids.json"
 META_FILE = "meta.json"
+VECTORS_FILE = "vectors.npy"  # build --save-vectors: 인덱스 비교용 상품 벡터 (product_ids 순서)
 _IVF_MIN_POINTS_PER_LIST = 39  # FAISS k-means가 경고 없이 학습하는 최소 배수
 
 
@@ -54,9 +55,11 @@ class VectorIndex:
 def build_index(
     vectors: np.ndarray, product_ids: list[str], config: dict[str, Any], meta: dict[str, Any]
 ) -> VectorIndex:
-    """config의 search.index_type(ivf_pq | hnsw)으로 인덱스를 만든다.
+    """config의 search.index_type(ivf_pq | hnsw | flat)으로 인덱스를 만든다.
 
     ivf_pq는 학습할 벡터가 ivf_nlist × 39개보다 적으면 정확 검색(flat)으로 대신한다.
+    flat은 근사 없는 정확 검색으로, 인덱스 비교(compare_index.py)의 기준선이다.
+    서빙 설정은 명세대로 ivf_pq 또는 hnsw를 쓴다.
     """
     if len(vectors) != len(product_ids):
         raise ValueError("벡터 수와 상품 ID 수가 다르다.")
@@ -66,7 +69,9 @@ def build_index(
     dim = x.shape[1]
 
     index: faiss.Index
-    if index_type == "hnsw":
+    if index_type == "flat":
+        index = faiss.IndexFlatIP(dim)
+    elif index_type == "hnsw":
         index = faiss.IndexHNSWFlat(dim, int(search["hnsw_m"]), faiss.METRIC_INNER_PRODUCT)
     elif index_type == "ivf_pq":
         nlist = int(search["ivf_nlist"])

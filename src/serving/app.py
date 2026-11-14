@@ -4,6 +4,7 @@
 실행: uv run --env-file .env uvicorn src.serving.app:app --reload
 """
 
+import asyncio
 import base64
 import binascii
 import io
@@ -17,7 +18,7 @@ import redis.asyncio as redis
 from fastapi import FastAPI, HTTPException, Query, Request
 from PIL import Image, UnidentifiedImageError
 
-from src.common.config import get_config
+from src.common.config import get_config, get_path
 from src.common.log import setup_logging
 from src.common.settings import get_settings
 from src.contracts.api import (
@@ -31,6 +32,7 @@ from src.contracts.api import (
     SearchResultItem,
     SessionContext,
 )
+from src.feature_store.event_log import EventLogWriter
 from src.feature_store.factory import build_feature_store, build_mab_stats
 from src.serving.container import Services, build_services
 from src.serving.stubs import StubFeatureUpdater
@@ -43,19 +45,48 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings = get_settings()
     setup_logging(settings.log_level)
     app.state.redis = redis.Redis(host=settings.redis_host, port=settings.redis_port)
+    config = get_config()
     feature_store, backend = build_feature_store(settings, StubFeatureUpdater())
     app.state.feature_store_backend = backend
+    app.state.event_log = EventLogWriter(get_path("live_events", config))
     app.state.services = build_services(
-        get_config(), feature_store=feature_store, mab_stats=build_mab_stats(settings, backend)
+        config, feature_store=feature_store, mab_stats=build_mab_stats(settings, backend)
     )
     logger.info(
-        "API 서버 시작 (redis=%s:%s, feature_store=%s)",
+        "API 서버 시작 (redis=%s:%s, feature_store=%s, 실시간 이벤트 로그=%s)",
         settings.redis_host,
         settings.redis_port,
         backend,
+        app.state.event_log.path,
+    )
+    interval = float(config["recommendation"]["log_refresh_seconds"])
+    refresher = (
+        asyncio.create_task(_refresh_event_log(app.state.services, interval))
+        if interval > 0
+        else None
     )
     yield
+    if refresher is not None:
+        refresher.cancel()
     await app.state.redis.aclose()
+
+
+async def _refresh_event_log(services: Services, interval: float) -> None:
+    """interval초마다 실시간 이벤트 로그를 이어 읽어 인기·트렌딩과 신규 상품 기준 시각을 갱신한다.
+
+    집계는 스레드에서 돌려 요청 처리를 막지 않는다.
+    실패하면 이전 값을 그대로 쓰고 다음 주기에 다시 한다.
+    decisions.md "이벤트 로그 재집계"
+    """
+    while True:
+        await asyncio.sleep(interval)
+        try:
+            added = await asyncio.to_thread(services.event_log.refresh)
+        except Exception:
+            logger.exception("이벤트 로그 재집계 실패. 이전 인기·트렌딩을 계속 쓴다")
+            continue
+        if added:
+            logger.info("이벤트 로그 재집계: 실시간 이벤트 %d개 반영", added)
 
 
 app = FastAPI(title="GYEOL API", lifespan=lifespan)
@@ -144,6 +175,12 @@ def recommend(
 
 @app.post("/api/events")
 def ingest_events(body: EventIngestRequest, request: Request) -> EventIngestResponse:
+    """이벤트를 실시간 로그에 먼저 남기고 FeatureStore·MAB에 반영한다.
+
+    decisions.md "실시간 이벤트 저장"
+    """
+    event_log: EventLogWriter = request.app.state.event_log
+    event_log.append(body.events)
     services = _services(request)
     services.feature_store.ingest(body.events)
     services.feedback_sink.observe(body.events)
