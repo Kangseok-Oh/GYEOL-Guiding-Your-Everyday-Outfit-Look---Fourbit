@@ -14,6 +14,7 @@ funnel probabilities.
 
 규모: CLI 인자 > simulator.yaml scale > 기본값(10,000명 / 1,000,000건) 순으로 정한다.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -44,9 +45,9 @@ DEFAULT_N_USERS = 10_000
 DEFAULT_N_EVENTS = 1_000_000
 RECOMMENDATION_K = 10
 WRITE_BATCH_ROWS = 50_000
-DEFAULT_LIVE_DIR = "data/live"   # configs/config.yaml의 paths.live가 없을 때
+DEFAULT_LIVE_DIR = "data/live"  # configs/config.yaml의 paths.live가 없을 때
 
-Pool = tuple[list[Product], np.ndarray]   # (등록 시각 순 상품, 등록 시각 datetime64)
+Pool = tuple[list[Product], np.ndarray]  # (등록 시각 순 상품, 등록 시각 datetime64)
 EMPTY_POOL: Pool = ([], np.empty(0, dtype="datetime64[ns]"))
 
 
@@ -85,8 +86,7 @@ def load_products(path: Path, sim_end: datetime, tz: ZoneInfo) -> list[Product]:
 
     n_before = len(frame)
     frame = frame[
-        frame["registered_at"].notna()
-        & (frame["registered_at"] <= pd.Timestamp(sim_end))
+        frame["registered_at"].notna() & (frame["registered_at"] <= pd.Timestamp(sim_end))
     ].copy()
     if len(frame) < n_before:
         LOG.warning(
@@ -99,10 +99,7 @@ def load_products(path: Path, sim_end: datetime, tz: ZoneInfo) -> list[Product]:
     # 중복 product_id는 가장 먼저 등록된 행을 남긴다.
     frame = frame.sort_values("registered_at", kind="stable")
     frame = frame.drop_duplicates("product_id", keep="first")
-    return [
-        Product.model_validate(row)
-        for row in frame[required].to_dict("records")
-    ]
+    return [Product.model_validate(row) for row in frame[required].to_dict("records")]
 
 
 def prepare_pool(products: list[Product], tz: ZoneInfo) -> Pool:
@@ -122,8 +119,7 @@ def build_pools(simulator: SyntheticUserSimulator, tz: ZoneInfo):
     l3_cache = {c: prepare_pool(items, tz) for c, items in simulator.by_l3.items()}
     l1_cache = {c: prepare_pool(items, tz) for c, items in simulator.by_l1.items()}
     like_cache = {
-        persona: prepare_pool(items, tz)
-        for persona, items in simulator.like_products.items()
+        persona: prepare_pool(items, tz) for persona, items in simulator.like_products.items()
     }
 
     per_user: dict[str, dict[str, Any]] = {}
@@ -197,7 +193,7 @@ def choose_recommendations(
             continue
         picked = sample_from_groups(groups, at, rest, rng, exclude=set(selected))
         selected.extend(picked)
-        break   # 기존 동작: 후보가 있는 첫 풀에서만 채운다
+        break  # 기존 동작: 후보가 있는 첫 풀에서만 채운다
 
     # like 상품이 항상 앞에 오지 않도록 순서를 섞는다 (추천 순위 = position)
     return [selected[i] for i in rng.permutation(len(selected))]
@@ -302,7 +298,8 @@ def write_events_stream(
 
     # 가입이 너무 늦어(sim_end 직전) 이벤트를 만들 시간이 없는 유저는 건너뛴다.
     active_users = [
-        u for u in users
+        u
+        for u in users
         if max(to_aware_datetime(u.signup_at, tz), first_product_at) <= latest_request
     ]
     if not active_users:
@@ -387,8 +384,12 @@ def write_events_stream(
             if written and written % 100_000 < len(retained):
                 LOG.info(
                     "이벤트 저장: %s / %s (%.1f%%), 호출 %s회(검색 %s), %.1f초",
-                    f"{written:,}", f"{n_events:,}", written / n_events * 100,
-                    f"{calls:,}", f"{search_calls:,}", time.perf_counter() - started,
+                    f"{written:,}",
+                    f"{n_events:,}",
+                    written / n_events * 100,
+                    f"{calls:,}",
+                    f"{search_calls:,}",
+                    time.perf_counter() - started,
                 )
         flush()
     except BaseException:
@@ -396,7 +397,7 @@ def write_events_stream(
             writer.close()
             writer = None
         if tmp_path.exists():
-            tmp_path.unlink()   # 불완전한 결과 파일을 남기지 않는다
+            tmp_path.unlink()  # 불완전한 결과 파일을 남기지 않는다
         raise
     finally:
         if writer is not None:
@@ -409,7 +410,10 @@ def write_events_stream(
     os.replace(tmp_path, output_path)
     LOG.info(
         "이벤트 저장 완료: %s (%s rows, 검색 세션 %s), %.1f초",
-        output_path, f"{n_events:,}", f"{search_calls:,}", time.perf_counter() - started,
+        output_path,
+        f"{n_events:,}",
+        f"{search_calls:,}",
+        time.perf_counter() - started,
     )
     return {
         "n_calls": calls,
@@ -439,15 +443,19 @@ def verify_events(
             raise AssertionError("sim_end 이후 이벤트가 있습니다.")
 
         signup = pd.Series(
-            {u.user_id: pd.Timestamp(to_aware_datetime(u.signup_at, simulator.timezone))
-             for u in simulator.users}
+            {
+                u.user_id: pd.Timestamp(to_aware_datetime(u.signup_at, simulator.timezone))
+                for u in simulator.users
+            }
         )
         if (frame["timestamp"] < frame["user_id"].map(signup)).any():
             raise AssertionError("가입 전 이벤트가 있습니다.")
 
         registered = pd.Series(
-            {p.product_id: pd.Timestamp(to_aware_datetime(p.registered_at, simulator.timezone))
-             for p in simulator.products}
+            {
+                p.product_id: pd.Timestamp(to_aware_datetime(p.registered_at, simulator.timezone))
+                for p in simulator.products
+            }
         )
         has_product = frame["product_id"].notna()
         reg = frame.loc[has_product, "product_id"].map(registered)
@@ -484,8 +492,7 @@ def new_item_ratio(simulator: SyntheticUserSimulator, sim_end: datetime) -> floa
     configs/simulator.yaml의 scale.new_item_ratio(null)를 실제 등록일로 계산한 값.
     """
     ages = [
-        sim_end - to_aware_datetime(p.registered_at, simulator.timezone)
-        for p in simulator.products
+        sim_end - to_aware_datetime(p.registered_at, simulator.timezone) for p in simulator.products
     ]
     is_new = [timedelta(0) <= age <= simulator.new_item_window for age in ages]
     return float(sum(is_new) / len(is_new))
@@ -506,8 +513,10 @@ def _sample_validate(frame: pd.DataFrame, model: type[BaseModel], name: str) -> 
     """schemas.py 지침대로 대량 데이터는 샘플만 pydantic으로 검증한다."""
     sample = frame.sample(n=min(CONTRACT_SAMPLE_ROWS, len(frame)), random_state=0)
     for record in sample.to_dict("records"):
-        clean = {k: (None if (v is None or (isinstance(v, float) and np.isnan(v))) else v)
-                 for k, v in record.items()}
+        clean = {
+            k: (None if (v is None or (isinstance(v, float) and np.isnan(v))) else v)
+            for k, v in record.items()
+        }
         position = clean.get("position")
         if position is not None:
             clean["position"] = int(position)
@@ -553,10 +562,7 @@ def list_live_files(live_dir: Path) -> list[Path]:
     """실시간 로그 폴더 안의 파일 목록 (숨김 파일 .gitkeep 등은 제외)."""
     if not live_dir.exists():
         return []
-    return [
-        p for p in live_dir.rglob("*")
-        if p.is_file() and not p.name.startswith(".")
-    ]
+    return [p for p in live_dir.rglob("*") if p.is_file() and not p.name.startswith(".")]
 
 
 def clear_live_dir(live_dir: Path) -> None:
@@ -589,15 +595,24 @@ def main() -> None:
         default=Path("configs/simulator.yaml"),
     )
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--n-users", type=int, default=None,
-                        help="기본: simulator.yaml scale.n_users, 없으면 10,000")
-    parser.add_argument("--n-events", type=int, default=None,
-                        help="기본: simulator.yaml scale.n_events, 없으면 1,000,000")
+    parser.add_argument(
+        "--n-users",
+        type=int,
+        default=None,
+        help="기본: simulator.yaml scale.n_users, 없으면 10,000",
+    )
+    parser.add_argument(
+        "--n-events",
+        type=int,
+        default=None,
+        help="기본: simulator.yaml scale.n_events, 없으면 1,000,000",
+    )
     parser.add_argument("--recommendation-k", type=int, default=RECOMMENDATION_K)
     parser.add_argument(
-        "--clear-live", action="store_true",
+        "--clear-live",
+        action="store_true",
         help="배치 생성에 성공하면 실시간 로그 폴더(paths.live, 기본 data/live)를 비운다. "
-             "실시간 로그가 남아 있으면 이 옵션 없이는 실행하지 않는다.",
+        "실시간 로그가 남아 있으면 이 옵션 없이는 실행하지 않는다.",
     )
     args = parser.parse_args()
 
@@ -648,7 +663,7 @@ def main() -> None:
         config={"seed": seed},
         simulator_config=sim_config,
         products=products,
-        id_namespace="batch",   # 시드 고정 순번 ID. 실시간 모드(기본 live)와 구간이 겹치지 않는다.
+        id_namespace="batch",  # 시드 고정 순번 ID. 실시간 모드(기본 live)와 구간이 겹치지 않는다.
     )
     if len(simulator.users) != n_users:
         raise AssertionError(f"사용자 수 불일치: {len(simulator.users)} != {n_users}")
@@ -677,25 +692,28 @@ def main() -> None:
     )
 
     meta_path = events_path.parent / "generation_meta.json"
-    write_generation_meta(meta_path, {
-        "seed": seed,
-        "n_users": n_users,
-        "n_events": n_events,
-        "n_products": len(simulator.products),
-        "recommendation_k": args.recommendation_k,
-        "sim_date": sim_end.isoformat(),
-        "timezone": str(timezone),
-        "new_item_window_days": simulator.new_item_window.days,
-        # simulator.yaml의 scale.new_item_ratio(null) 대신 실제 상품 등록일로 계산한 값
-        "new_item_ratio_at_sim_date": new_item_ratio(simulator, sim_end),
-        "like_exposure": simulator.transitions["like_click"],
-        "search_session_ratio": simulator.transitions["search_session_ratio"],
-        "users_file": str(users_path),
-        "events_file": str(events_path),
-        # 배치는 E0000000001부터 순번. 실시간(live) ID는 E9...(23자리)라 겹치지 않는다.
-        "id_namespace": "batch",
-        **stats,
-    })
+    write_generation_meta(
+        meta_path,
+        {
+            "seed": seed,
+            "n_users": n_users,
+            "n_events": n_events,
+            "n_products": len(simulator.products),
+            "recommendation_k": args.recommendation_k,
+            "sim_date": sim_end.isoformat(),
+            "timezone": str(timezone),
+            "new_item_window_days": simulator.new_item_window.days,
+            # simulator.yaml의 scale.new_item_ratio(null) 대신 실제 상품 등록일로 계산한 값
+            "new_item_ratio_at_sim_date": new_item_ratio(simulator, sim_end),
+            "like_exposure": simulator.transitions["like_click"],
+            "search_session_ratio": simulator.transitions["search_session_ratio"],
+            "users_file": str(users_path),
+            "events_file": str(events_path),
+            # 배치는 E0000000001부터 순번. 실시간(live) ID는 E9...(23자리)라 겹치지 않는다.
+            "id_namespace": "batch",
+            **stats,
+        },
+    )
     LOG.info("메타 저장 완료: %s", meta_path)
 
     if live_files:

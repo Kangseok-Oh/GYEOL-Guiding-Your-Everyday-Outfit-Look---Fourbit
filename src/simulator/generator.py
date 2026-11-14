@@ -79,7 +79,7 @@ def to_aware_datetime(value: Any, tz: ZoneInfo) -> datetime:
 class SyntheticUserSimulator:
     """Generate deterministic synthetic users and recommendation-response events."""
 
-    _last_live_ms: int = 0   # 프로세스 안에서 마지막으로 쓴 live 구간 시작 시각
+    _last_live_ms: int = 0  # 프로세스 안에서 마지막으로 쓴 live 구간 시작 시각
 
     def __init__(
         self,
@@ -117,9 +117,7 @@ class SyntheticUserSimulator:
             simulator_config if simulator_config is not None else get_simulator_config()
         )
         self.rng = make_rng("simulator", int(self.config["seed"]))
-        self.timezone = ZoneInfo(
-            self.sim_config.get("date", {}).get("timezone", "Asia/Seoul")
-        )
+        self.timezone = ZoneInfo(self.sim_config.get("date", {}).get("timezone", "Asia/Seoul"))
         self.session_timeout = timedelta(
             minutes=int(self.sim_config.get("session_timeout_minutes", 30))
         )
@@ -170,9 +168,7 @@ class SyntheticUserSimulator:
         required = set(Product.model_fields)
         missing = required - set(frame.columns)
         if missing:
-            raise ValueError(
-                f"{path}에 Product 스키마 컬럼이 없습니다: {sorted(missing)}"
-            )
+            raise ValueError(f"{path}에 Product 스키마 컬럼이 없습니다: {sorted(missing)}")
         records = frame[list(Product.model_fields)].to_dict("records")
         return [Product.model_validate(row) for row in records]
 
@@ -201,8 +197,10 @@ class SyntheticUserSimulator:
                 "cart_to_purchase 확률을 설정하세요."
             )
         required_transitions = {
-            "impression_to_view", "search_to_view",
-            "view_to_cart", "cart_to_purchase",
+            "impression_to_view",
+            "search_to_view",
+            "view_to_cart",
+            "cart_to_purchase",
         }
         missing = required_transitions - set(transitions)
         if missing:
@@ -216,8 +214,7 @@ class SyntheticUserSimulator:
             for key in weights or {}:
                 if key not in mapping:
                     raise SimulatorConfigError(
-                        f"age_category_weights.{age_group}.{key}가 "
-                        "category_l1_mapping에 없습니다."
+                        f"age_category_weights.{age_group}.{key}가 category_l1_mapping에 없습니다."
                     )
                 if key == "gender_apparel" and not isinstance(mapping[key], dict):
                     raise SimulatorConfigError(
@@ -281,9 +278,7 @@ class SyntheticUserSimulator:
             behavior = (persona_cfg or {}).get("behavior") or {}
             price = behavior.get("price") or {}
             parsed = {
-                "like_cat": frozenset(
-                    str(c).strip() for c in (behavior.get("like_cat") or [])
-                ),
+                "like_cat": frozenset(str(c).strip() for c in (behavior.get("like_cat") or [])),
                 "like_click": float(behavior.get("like_click", 1.0)),
                 "no_like_click": float(behavior.get("no_like_click", 1.0)),
                 "new_product_click": float(behavior.get("new_product_click", 1.0)),
@@ -310,8 +305,7 @@ class SyntheticUserSimulator:
         for name, behavior in self.behaviors.items():
             like_cat = behavior["like_cat"]
             matched_products = [
-                p for cat in sorted(like_cat) if cat in l3_names
-                for p in self.by_l3[l3_names[cat]]
+                p for cat in sorted(like_cat) if cat in l3_names for p in self.by_l3[l3_names[cat]]
             ]
             unmatched = sorted(like_cat - l3_names.keys())
             if unmatched:
@@ -364,9 +358,7 @@ class SyntheticUserSimulator:
             gender = self._weighted_choice(
                 self.rng, gender_names, [float(gender_dist[x]) for x in gender_names]
             )
-            persona_name = self._weighted_choice(
-                self.rng, persona_names, persona_weights
-            )
+            persona_name = self._weighted_choice(self.rng, persona_names, persona_weights)
             signup_at = sim_now - timedelta(days=int(self.rng.integers(max_days + 1)))
             persona = Persona(persona_name)
             user = User(
@@ -400,9 +392,7 @@ class SyntheticUserSimulator:
             category_weights = {category: 1.0 for category in available}
 
         l1_values = list(category_weights)
-        preferred_l1 = self._weighted_choice(
-            self.rng, l1_values, list(category_weights.values())
-        )
+        preferred_l1 = self._weighted_choice(self.rng, l1_values, list(category_weights.values()))
         l3_values = sorted({p.category_l3 for p in self.by_l1[preferred_l1]})
         count_cfg = customer["preferred_category_count"]
         low = int(count_cfg["min"])
@@ -537,7 +527,8 @@ class SyntheticUserSimulator:
             dup = sorted(i for i, count in Counter(ids).items() if count > 1)
             raise ValueError(f"추천 목록에 중복 product_id가 있습니다: {dup[:5]}")
         future = [
-            i for i in ids
+            i
+            for i in ids
             if (reg := self._registered_at(self.product_by_id[i])) is not None and reg > now
         ]
         if future:
@@ -587,9 +578,7 @@ class SyntheticUserSimulator:
                 and timedelta(0) <= now - registered_at <= self.new_item_window
             )
             new_multiplier = behavior["new_product_click"] if is_new else 1.0
-            price_multipliers = self._price_multipliers(
-                behavior, getattr(product, "price", None)
-            )
+            price_multipliers = self._price_multipliers(behavior, getattr(product, "price", None))
 
             p_view = self._clamp_probability(
                 base_view,
@@ -600,10 +589,15 @@ class SyntheticUserSimulator:
             )
             if self.rng.random() >= p_view:
                 continue
-            events.append(self._make_event(
-                user.user_id, session_id, EventType.VIEW, advance(),
-                product_id=product_id,
-            ))
+            events.append(
+                self._make_event(
+                    user.user_id,
+                    session_id,
+                    EventType.VIEW,
+                    advance(),
+                    product_id=product_id,
+                )
+            )
 
             p_cart = self._clamp_probability(
                 self.transitions["view_to_cart"],
@@ -612,9 +606,11 @@ class SyntheticUserSimulator:
             )
             if self.rng.random() >= p_cart:
                 continue
-            events.append(self._make_event(
-                user.user_id, session_id, EventType.CART, advance(), product_id=product_id
-            ))
+            events.append(
+                self._make_event(
+                    user.user_id, session_id, EventType.CART, advance(), product_id=product_id
+                )
+            )
 
             p_purchase = self._clamp_probability(
                 self.transitions["cart_to_purchase"],
@@ -622,10 +618,15 @@ class SyntheticUserSimulator:
                 price_multipliers.get("cp_ratio", 1.0),
             )
             if self.rng.random() < p_purchase:
-                events.append(self._make_event(
-                    user.user_id, session_id, EventType.PURCHASE, advance(),
-                    product_id=product_id,
-                ))
+                events.append(
+                    self._make_event(
+                        user.user_id,
+                        session_id,
+                        EventType.PURCHASE,
+                        advance(),
+                        product_id=product_id,
+                    )
+                )
         return events
 
     def respond(
@@ -646,10 +647,16 @@ class SyntheticUserSimulator:
         events: list[Event] = []
         # Contract: all impressions appear first and preserve recommender order.
         for position, product_id in enumerate(ids, start=1):
-            events.append(self._make_event(
-                user_id, session_id, EventType.IMPRESSION, now,
-                product_id=product_id, position=position,
-            ))
+            events.append(
+                self._make_event(
+                    user_id,
+                    session_id,
+                    EventType.IMPRESSION,
+                    now,
+                    product_id=product_id,
+                    position=position,
+                )
+            )
         events.extend(self._reactions(user, session_id, ids, now, entry="impression"))
         return events
 
@@ -668,15 +675,11 @@ class SyntheticUserSimulator:
         """
         user, now = self._check_request(user_id, now)
         ids = self._check_product_ids(result_ids, now)
-        session_id = (
-            self._next_session_id() if new_session else self._session_for(user_id, now)
-        )
+        session_id = self._next_session_id() if new_session else self._session_for(user_id, now)
         if new_session:
             self._last_session[user_id] = (session_id, now)
         events = [self._make_event(user_id, session_id, EventType.SEARCH, now, query=query)]
-        events.extend(
-            self._reactions(user, session_id, ids, now, entry="search")
-        )
+        events.extend(self._reactions(user, session_id, ids, now, entry="search"))
         return events
 
     def generate_search_event(
@@ -694,13 +697,7 @@ class SyntheticUserSimulator:
         callers and does not change ``respond()`` behavior.
         """
         _, now = self._check_request(user_id, now)
-        session_id = (
-            self._next_session_id()
-            if new_session
-            else self._session_for(user_id, now)
-        )
+        session_id = self._next_session_id() if new_session else self._session_for(user_id, now)
         categories = sorted(self._preferences[user_id]["category_l3"])
         query = str(self.rng.choice(categories)) if categories else "패션"
-        return self._make_event(
-            user_id, session_id, EventType.SEARCH, now, query=query
-        )
+        return self._make_event(user_id, session_id, EventType.SEARCH, now, query=query)
