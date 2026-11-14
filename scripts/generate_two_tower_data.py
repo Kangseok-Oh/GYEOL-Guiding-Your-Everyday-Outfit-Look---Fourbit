@@ -9,7 +9,6 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-
 # ============================================================
 # Configuration
 # ============================================================
@@ -28,6 +27,7 @@ WRITE_BATCH_ROWS = 100_000
 # Sampling helpers
 # ============================================================
 
+
 def to_seoul_naive_numpy(values: pd.Series) -> np.ndarray:
     """Normalize timestamps to Asia/Seoul, then return timezone-naive datetime64[ns]."""
     values = pd.to_datetime(values)
@@ -40,8 +40,9 @@ def to_seoul_naive_numpy(values: pd.Series) -> np.ndarray:
     return values.dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
 
 
-def sample_unique_ranks(population_size: int, sample_size: int,
-                        rng: np.random.Generator) -> np.ndarray:
+def sample_unique_ranks(
+    population_size: int, sample_size: int, rng: np.random.Generator
+) -> np.ndarray:
     """Floyd's algorithm: sample unique integer ranks without building the population."""
     if sample_size <= 0:
         return np.empty(0, dtype=np.int64)
@@ -92,11 +93,10 @@ def ranks_to_available_indices(
 # Split purchase events chronologically (8:1:1)
 # ============================================================
 
+
 def chronological_split(purchases: pd.DataFrame):
     """Split by timestamp boundaries. Equal timestamps stay in the same split."""
-    ordered = purchases.sort_values(
-        ["timestamp", "event_id"], kind="stable"
-    ).reset_index(drop=True)
+    ordered = purchases.sort_values(["timestamp", "event_id"], kind="stable").reset_index(drop=True)
 
     n = len(ordered)
     if n < 3:
@@ -118,16 +118,12 @@ def chronological_split(purchases: pd.DataFrame):
         valid_end = later[0]
 
     train = ordered[ordered["timestamp"] < train_end].copy()
-    valid = ordered[
-        (ordered["timestamp"] >= train_end)
-        & (ordered["timestamp"] < valid_end)
-    ].copy()
+    valid = ordered[(ordered["timestamp"] >= train_end) & (ordered["timestamp"] < valid_end)].copy()
     test = ordered[ordered["timestamp"] >= valid_end].copy()
 
     if min(len(train), len(valid), len(test)) == 0:
         raise ValueError(
-            "시간순 분할 중 빈 구간이 생겼습니다. "
-            "timestamp 분포와 중복 시각을 확인해 주세요."
+            "시간순 분할 중 빈 구간이 생겼습니다. timestamp 분포와 중복 시각을 확인해 주세요."
         )
 
     return train, valid, test, train_end, valid_end
@@ -136,6 +132,7 @@ def chronological_split(purchases: pd.DataFrame):
 # ============================================================
 # Negative sampling
 # ============================================================
+
 
 def make_split(
     positives: pd.DataFrame,
@@ -177,9 +174,9 @@ def make_split(
         raise ValueError(f"{output_path.name}: 유효한 구매 Positive가 없습니다.")
 
     positives["item_idx"] = positives["item_idx"].astype(np.int32)
-    positives = positives.sort_values(
-        ["timestamp", "event_id"], kind="stable"
-    ).reset_index(drop=True)
+    positives = positives.sort_values(["timestamp", "event_id"], kind="stable").reset_index(
+        drop=True
+    )
 
     # Group positive rows by user once.
     user_codes, unique_users = pd.factorize(positives["user_id"], sort=False)
@@ -200,20 +197,18 @@ def make_split(
         if not batch_user:
             return
 
-        frame = pd.DataFrame({
-            "user_id": np.concatenate(batch_user),
-            "product_id": np.concatenate(batch_product),
-            "label": np.concatenate(batch_label).astype(np.int8, copy=False),
-            "timestamp": pd.to_datetime(
-                np.concatenate(batch_time)
-            ).tz_localize("Asia/Seoul"),
-        })
+        frame = pd.DataFrame(
+            {
+                "user_id": np.concatenate(batch_user),
+                "product_id": np.concatenate(batch_product),
+                "label": np.concatenate(batch_label).astype(np.int8, copy=False),
+                "timestamp": pd.to_datetime(np.concatenate(batch_time)).tz_localize("Asia/Seoul"),
+            }
+        )
 
         table = pa.Table.from_pandas(frame, preserve_index=False)
         if writer is None:
-            writer = pq.ParquetWriter(
-                output_path, table.schema, compression="snappy"
-            )
+            writer = pq.ParquetWriter(output_path, table.schema, compression="snappy")
         writer.write_table(table)
 
         batch_user.clear()
@@ -223,7 +218,7 @@ def make_split(
 
     try:
         total_users = len(starts)
-        for user_number, (start, end) in enumerate(zip(starts, ends), start=1):
+        for user_number, (start, end) in enumerate(zip(starts, ends,strict=True), start=1):
             code = sorted_codes[start]
             user_id = str(unique_users[code])
             row_indices = order[start:end]
@@ -247,11 +242,11 @@ def make_split(
             out_labels = [np.ones(len(user_rows), dtype=np.int8)]
             out_times = [user_times]
 
-            for row_idx, purchase_time in enumerate(user_times):
+            for row_idx, purchase_time in user_times:
                 # Number of products registered on or before this purchase.
-                eligible_count = int(np.searchsorted(
-                    sorted_registered_dates, purchase_time, side="right"
-                ))
+                eligible_count = int(
+                    np.searchsorted(sorted_registered_dates, purchase_time, side="right")
+                )
 
                 if eligible_count <= 0:
                     shortfall_positive_count += 1
@@ -260,15 +255,11 @@ def make_split(
 
                 # Exclude only products whose first purchase by this user
                 # occurred at or before the current positive timestamp.
-                known_by_sample_time = history_items[
-                    history_first_times <= purchase_time
-                ]
+                known_by_sample_time = history_items[history_first_times <= purchase_time]
 
                 # Product indices are ordered by registered_at, so only
                 # items inside the currently registered prefix are eligible.
-                eligible_purchased = known_by_sample_time[
-                    known_by_sample_time < eligible_count
-                ]
+                eligible_purchased = known_by_sample_time[known_by_sample_time < eligible_count]
 
                 available_count = eligible_count - len(eligible_purchased)
                 take = min(negative_ratio, available_count)
@@ -338,14 +329,13 @@ def make_split(
 # Main
 # ============================================================
 
+
 def main():
     print("이벤트와 상품 데이터를 읽는 중...")
     events = pd.read_parquet(EVENTS_PATH)
     products = pd.read_parquet(PRODUCTS_PATH)
 
-    required_events = {
-        "event_id", "user_id", "event_type", "product_id", "timestamp"
-    }
+    required_events = {"event_id", "user_id", "event_type", "product_id", "timestamp"}
     required_products = {"product_id", "registered_at"}
 
     missing_events = required_events - set(events.columns)
@@ -368,10 +358,14 @@ def main():
     else:
         products["registered_at"] = products["registered_at"].dt.tz_convert("Asia/Seoul")
 
-    purchases = events.loc[
-        events["event_type"].eq("purchase"),
-        ["event_id", "user_id", "product_id", "timestamp"],
-    ].dropna(subset=["user_id", "product_id", "timestamp"]).copy()
+    purchases = (
+        events.loc[
+            events["event_type"].eq("purchase"),
+            ["event_id", "user_id", "product_id", "timestamp"],
+        ]
+        .dropna(subset=["user_id", "product_id", "timestamp"])
+        .copy()
+    )
 
     if purchases.empty:
         raise ValueError("event_type == 'purchase'인 이벤트가 없습니다.")
@@ -387,10 +381,7 @@ def main():
 
     sorted_product_ids = product_info["product_id"].to_numpy()
     sorted_registered_dates = to_seoul_naive_numpy(product_info["registered_at"])
-    item_to_idx = {
-        product_id: idx
-        for idx, product_id in enumerate(sorted_product_ids)
-    }
+    item_to_idx = {product_id: idx for idx, product_id in enumerate(sorted_product_ids)}
 
     purchases = purchases[purchases["product_id"].isin(item_to_idx)].copy()
     if purchases.empty:
@@ -400,9 +391,8 @@ def main():
     # only products first purchased at/before that sample are excluded.
     mapped = purchases[["user_id", "product_id", "timestamp"]].copy()
     mapped["item_idx"] = mapped["product_id"].map(item_to_idx).astype(np.int32)
-    first_purchases = (
-        mapped.groupby(["user_id", "item_idx"], as_index=False, sort=False)
-        .agg(first_purchase_at=("timestamp", "min"))
+    first_purchases = mapped.groupby(["user_id", "item_idx"], as_index=False, sort=False).agg(
+        first_purchase_at=("timestamp", "min")
     )
 
     user_purchase_history = {}
@@ -417,13 +407,9 @@ def main():
     # Defensive consistency check for the timestamp-aware exclusion index.
     for user_id, (history_items, history_times) in user_purchase_history.items():
         if len(history_items) != len(history_times):
-            raise AssertionError(
-                f"구매 이력 길이 불일치: user_id={user_id}"
-            )
+            raise AssertionError(f"구매 이력 길이 불일치: user_id={user_id}")
         if len(history_items) > 1 and np.any(np.diff(history_items) <= 0):
-            raise AssertionError(
-                f"구매 이력 item_idx가 정렬/고유하지 않습니다: user_id={user_id}"
-            )
+            raise AssertionError(f"구매 이력 item_idx가 정렬/고유하지 않습니다: user_id={user_id}")
 
     train, valid, test, train_end, valid_end = chronological_split(purchases)
 
