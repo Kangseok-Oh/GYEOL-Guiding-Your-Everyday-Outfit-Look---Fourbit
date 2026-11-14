@@ -472,8 +472,16 @@ class SyntheticUserSimulator:
             raise ValueError(f"추천 목록에 카탈로그에 없는 product_id가 있습니다: {unknown[:5]}")
         if len(set(ids)) != len(ids):
             seen: set[str] = set()
-            dup = sorted({i for i in ids if i in seen or seen.add(i)})
-            raise ValueError(f"추천 목록에 중복 product_id가 있습니다: {dup[:5]}")
+            dup_set: set[str] = set()
+
+        for i in ids:
+            if i in seen:
+                dup_set.add(i)
+            else:
+                seen.add(i)
+
+        dup = sorted(dup_set)
+        raise ValueError(f"추천 목록에 중복 product_id가 있습니다: {dup[:5]}")
         future = [
             i
             for i in ids
