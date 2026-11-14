@@ -49,6 +49,8 @@
 
 | 주제 | 날짜 | 결정 | 이유 | 담당 |
 |---|---|---|---|---|
+| Two-Tower pairwise 파일럿 | 2026-11-12 | C 전용 실험 모드에서 사용자·시각별 1양성:4음성을 검증하고 softplus(음성−양성) 평균으로 3 epochs·129 updates 비교, 공식 모델 발행 없이 models/_pilots에 격리 | BCE와 update 예산을 맞추되 배치·선택 기준 차이와 데이터 시간 누수 한계를 명시; 상세 결과는 src/recommendation/candidate/PILOT.md | C |
+| Two-Tower 수정 데이터 비교 | 2026-11-13 | 11월 12일 수정 ZIP의 해시·전체 TRAIN/VALID·그룹·매핑 검증 후 동일 초기화로 BCE와 pairwise를 각 1회 실행하고 stdout 진행 로그와 조건부 진단을 별도 파일럿에 보존 | 미래 구매 제외에 관한 이전 ZIP의 한계를 이번 데이터에 그대로 적용하지 않으며, VALID 개선 근거 부족과 생성기·계약·서빙 정책의 남은 한계를 명시; PILOT.md 참조 | C |
 
 ### D 서빙·인프라
 
