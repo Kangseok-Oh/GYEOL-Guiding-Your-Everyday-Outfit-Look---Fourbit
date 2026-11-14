@@ -17,6 +17,7 @@ funnel probabilities.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import time
@@ -267,8 +268,11 @@ def write_events_stream(
     output_path: Path,
     rng: np.random.Generator,
     recommendation_k: int = RECOMMENDATION_K,
-) -> None:
-    """Call respond()/respond_to_search() and stream exactly n_events to Parquet."""
+) -> dict[str, Any]:
+    """Call respond()/respond_to_search() and stream exactly n_events to Parquet.
+
+    Returns generation statistics for generation_meta.json.
+    """
     if n_events < 1:
         raise ValueError("n_events는 1 이상이어야 합니다.")
 
@@ -297,10 +301,11 @@ def write_events_stream(
     ]
     if not active_users:
         raise ValueError("이벤트를 만들 수 있는 사용자가 없습니다 (모두 sim_end 직전 가입).")
-    if len(active_users) < len(users):
+    skipped_users = len(users) - len(active_users)
+    if skipped_users:
         LOG.warning(
             "sim_end 직전 가입으로 이벤트가 없는 사용자 %s명을 건너뜁니다.",
-            f"{len(users) - len(active_users):,}",
+            f"{skipped_users:,}",
         )
     users = active_users
 
@@ -393,18 +398,28 @@ def write_events_stream(
     if written != n_events:
         raise AssertionError(f"이벤트 행 수 불일치: {written} != {n_events}")
 
-    verify_events(tmp_path, simulator, n_events, sim_end)
+    file_stats = verify_events(tmp_path, simulator, n_events, sim_end)
     os.replace(tmp_path, output_path)
     LOG.info(
         "이벤트 저장 완료: %s (%s rows, 검색 세션 %s), %.1f초",
         output_path, f"{n_events:,}", f"{search_calls:,}", time.perf_counter() - started,
     )
+    return {
+        "n_calls": calls,
+        "n_recommendation_calls": calls - search_calls,
+        "n_search_sessions": search_calls,
+        "skipped_users_signup_too_late": skipped_users,
+        **file_stats,
+    }
 
 
 def verify_events(
     path: Path, simulator: SyntheticUserSimulator, n_events: int, sim_end: datetime
-) -> None:
-    """저장된 파일의 행 수·ID 중복·시각 제약을 검증한다. 실패하면 파일을 지운다."""
+) -> dict[str, Any]:
+    """저장된 파일의 행 수·ID 중복·시각 제약을 검증하고 집계를 반환한다.
+
+    실패하면 파일을 지운다.
+    """
     try:
         meta = pq.ParquetFile(path).metadata
         if meta.num_rows != n_events:
@@ -436,6 +451,44 @@ def verify_events(
     except BaseException:
         path.unlink(missing_ok=True)
         raise
+
+    # 이벤트 시점 기준 신상품(등록 new_item_window_days일 이내) 노출 수
+    is_impression = frame["event_type"] == "impression"
+    item_age = frame.loc[is_impression, "timestamp"] - frame.loc[is_impression, "product_id"].map(registered)
+    new_item_impressions = int(
+        ((item_age >= pd.Timedelta(0)) & (item_age <= simulator.new_item_window)).sum()
+    )
+    return {
+        "n_sessions": int(frame["session_id"].nunique()),
+        "n_users_with_events": int(frame["user_id"].nunique()),
+        "timestamp_min": frame["timestamp"].min().isoformat(),
+        "timestamp_max": frame["timestamp"].max().isoformat(),
+        "new_item_impressions": new_item_impressions,
+        "event_type_counts": {
+            str(k): int(v) for k, v in frame["event_type"].value_counts().items()
+        },
+    }
+
+
+def new_item_ratio(simulator: SyntheticUserSimulator, sim_end: datetime) -> float:
+    """sim_end 기준 최근 new_item_window_days일 안에 등록된 상품 비율.
+
+    configs/simulator.yaml의 scale.new_item_ratio(null)를 실제 등록일로 계산한 값.
+    """
+    ages = [
+        sim_end - to_aware_datetime(p.registered_at, simulator.timezone)
+        for p in simulator.products
+    ]
+    is_new = [timedelta(0) <= age <= simulator.new_item_window for age in ages]
+    return float(sum(is_new) / len(is_new))
+
+
+def write_generation_meta(path: Path, meta: dict[str, Any]) -> None:
+    """generation_meta.json을 임시 파일에 쓴 뒤 교체한다."""
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as stream:
+        json.dump(meta, stream, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
 
 
 CONTRACT_SAMPLE_ROWS = 2_000
@@ -563,7 +616,7 @@ def main() -> None:
     # respond() uses the simulator's own deterministic RNG for behavior.
     # This separate RNG controls recommendation selection and event timestamps.
     rng = np.random.default_rng(seed + 1)
-    write_events_stream(
+    stats = write_events_stream(
         simulator=simulator,
         n_events=n_events,
         sim_end=sim_end,
@@ -571,6 +624,26 @@ def main() -> None:
         rng=rng,
         recommendation_k=args.recommendation_k,
     )
+
+    meta_path = events_path.parent / "generation_meta.json"
+    write_generation_meta(meta_path, {
+        "seed": seed,
+        "n_users": n_users,
+        "n_events": n_events,
+        "n_products": len(simulator.products),
+        "recommendation_k": args.recommendation_k,
+        "sim_date": sim_end.isoformat(),
+        "timezone": str(timezone),
+        "new_item_window_days": simulator.new_item_window.days,
+        # simulator.yaml의 scale.new_item_ratio(null) 대신 실제 상품 등록일로 계산한 값
+        "new_item_ratio_at_sim_date": new_item_ratio(simulator, sim_end),
+        "like_exposure": simulator.transitions["like_click"],
+        "search_session_ratio": simulator.transitions["search_session_ratio"],
+        "users_file": str(users_path),
+        "events_file": str(events_path),
+        **stats,
+    })
+    LOG.info("메타 저장 완료: %s", meta_path)
 
     LOG.info("전체 생성 및 저장 완료: %.1f초", time.perf_counter() - started)
     LOG.info("Users: %s", users_path)
