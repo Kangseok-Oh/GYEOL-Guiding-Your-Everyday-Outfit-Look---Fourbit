@@ -5,8 +5,11 @@ and deterministic Event IDs. Product/User/Event field definitions remain owned b
 ``src.contracts.schemas``.
 
 Persona behavior (configs/simulator.yaml ``personas.*.behavior``):
-    like_cat               : 페르소나 선호 카테고리 (category_l3 값과 정확히 일치)
-    like_click / no_like_click : like_cat 상품 / 그 외 상품의 view 확률 배수
+    like_click / no_like_click : 사용자 선호 소분류(연령·성별로 정한 preferred category_l3)
+                             상품 / 그 외 상품의 view 확률 배수
+    like_cat               : 페르소나 선호 카테고리 (category_l3 값과 정확히 일치).
+                             배치 생성기가 transitions.like_click 확률로 노출 후보에 섞는다.
+    like_cat_click         : like_cat 상품의 view 확률 배수 (없으면 1.0 = 효과 없음)
     new_product_click      : now 기준 등록 new_item_window_days일 이내 상품의 view 배수
     iv/sv/vc/cp_ratio      : impression->view / search->view / view->cart / cart->purchase 배수
     price.ratio_apply      : 가격 배수 적용 단계. 1=view, 2=cart, 3=purchase
@@ -148,6 +151,7 @@ class SyntheticUserSimulator:
             self.by_l3.setdefault(product.category_l3, []).append(product)
 
         self._validate_config()
+        self._warn_unmapped_l1()
         self.transitions = self._parse_transitions()
         self.new_item_window = timedelta(
             days=int(self.sim_config["scale"].get("new_item_window_days", 7))
@@ -221,6 +225,31 @@ class SyntheticUserSimulator:
                         "category_l1_mapping.gender_apparel은 {F: ..., M: ...} 형태여야 합니다."
                     )
 
+    def _warn_unmapped_l1(self) -> None:
+        """category_l1_mapping 값이 카탈로그 category_l1에 없으면 경고한다.
+
+        없는 대분류는 _make_preferences에서 선택 후보에서 빠지므로, 경고가 없으면
+        해당 선호(예: '스포츠' vs 카탈로그 '스포츠웨어')가 조용히 사라진다.
+        """
+        mapping = self.sim_config["customer"].get("category_l1_mapping") or {}
+        weights = self.sim_config["customer"].get("age_category_weights") or {}
+        used_keys = {key for w in weights.values() for key, v in (w or {}).items() if float(v) > 0}
+        missing: dict[str, str] = {}
+        for key, target in mapping.items():
+            if key not in used_keys:
+                continue
+            values = target.values() if isinstance(target, dict) else [target]
+            for value in values:
+                if value not in self.by_l1:
+                    missing[str(value)] = key
+        if missing:
+            logger.warning(
+                "category_l1_mapping 값이 카탈로그 category_l1에 없어 해당 선호가 빠집니다: %s "
+                "(카탈로그 category_l1: %s)",
+                ", ".join(f"{key}->{value!r}" for value, key in sorted(missing.items())),
+                sorted(self.by_l1),
+            )
+
     def _parse_transitions(self) -> dict[str, float]:
         raw = self.sim_config["transitions"]
         out: dict[str, float] = {}
@@ -281,6 +310,7 @@ class SyntheticUserSimulator:
                 "like_cat": frozenset(str(c).strip() for c in (behavior.get("like_cat") or [])),
                 "like_click": float(behavior.get("like_click", 1.0)),
                 "no_like_click": float(behavior.get("no_like_click", 1.0)),
+                "like_cat_click": float(behavior.get("like_cat_click", 1.0)),
                 "new_product_click": float(behavior.get("new_product_click", 1.0)),
                 **{key: float(behavior.get(key, 1.0)) for key in STAGE_RATIO_KEYS},
                 "price_apply": self._parse_ratio_apply(price.get("ratio_apply"), name),
@@ -551,6 +581,7 @@ class SyntheticUserSimulator:
         persona = user.persona.value
         behavior = self.behaviors[persona]
         liked_ids = self._liked_ids[persona]
+        preferred_l3 = self._preferences[user.user_id]["category_l3"]
         if entry == "search":
             base_view = self.transitions["search_to_view"]
             entry_ratio = behavior["sv_ratio"]
@@ -570,8 +601,11 @@ class SyntheticUserSimulator:
 
         for product_id in product_ids:
             product = self.product_by_id[product_id]
-            liked = product_id in liked_ids
-            preference_multiplier = behavior["like_click" if liked else "no_like_click"]
+            # 사용자 선호 소분류(연령·성별 기반) -> like_click / no_like_click
+            preferred = product.category_l3 in preferred_l3
+            preference_multiplier = behavior["like_click" if preferred else "no_like_click"]
+            # 페르소나 like_cat -> like_cat_click (기본 1.0)
+            like_cat_multiplier = behavior["like_cat_click"] if product_id in liked_ids else 1.0
             registered_at = self._registered_at(product)
             is_new = (
                 registered_at is not None
@@ -584,6 +618,7 @@ class SyntheticUserSimulator:
                 base_view,
                 entry_ratio,
                 preference_multiplier,
+                like_cat_multiplier,
                 new_multiplier,
                 price_multipliers.get("iv_ratio", 1.0),
             )
