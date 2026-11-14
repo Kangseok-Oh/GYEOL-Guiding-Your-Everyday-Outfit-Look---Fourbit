@@ -9,6 +9,8 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from src.contracts.schemas import SplitMeta
+
 # ============================================================
 # Configuration
 # ============================================================
@@ -105,8 +107,9 @@ def chronological_split(purchases: pd.DataFrame):
     train_idx = max(1, min(n - 2, int(n * 0.8)))
     valid_idx = max(train_idx + 1, min(n - 1, int(n * 0.9)))
 
-    train_end = ordered.loc[train_idx, "timestamp"]
-    valid_end = ordered.loc[valid_idx, "timestamp"]
+    timestamps = pd.DatetimeIndex(ordered["timestamp"])
+    train_end: pd.Timestamp = timestamps[train_idx]
+    valid_end: pd.Timestamp = timestamps[valid_idx]
 
     # If the two boundaries collapse to the same timestamp, find the next
     # strictly later timestamp so validation/test do not become empty.
@@ -186,7 +189,10 @@ def make_split(
     ends = np.r_[starts[1:], len(order)]
 
     writer = None
-    batch_user, batch_product, batch_label, batch_time = [], [], [], []
+    batch_user: list[np.ndarray] = []
+    batch_product: list[np.ndarray] = []
+    batch_label: list[np.ndarray] = []
+    batch_time: list[np.ndarray] = []
     positive_count = 0
     negative_count = 0
     shortfall_positive_count = 0
@@ -325,6 +331,14 @@ def make_split(
     }
 
 
+def write_json_atomic(path: Path, payload: dict) -> None:
+    """임시 파일에 쓴 뒤 교체한다. 중간에 실패해도 깨진 JSON이 남지 않는다."""
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    tmp.replace(path)
+
+
 # ============================================================
 # Main
 # ============================================================
@@ -443,25 +457,33 @@ def main():
             negative_ratio=NEGATIVE_RATIO,
         )
 
+    # meta.json은 schemas.SplitMeta 계약(extra="forbid")만 담는다.
+    # 다른 스크립트(랭킹 데이터 등)가 이 파일로 같은 분할 경계를 읽는다.
     # SplitMeta.n_* records the number of positive purchase events in each
     # chronological partition, before negative sampling.
-    meta = {
-        "seed": SEED,
-        "train_end": train_end.isoformat(),
-        "valid_end": valid_end.isoformat(),
-        "n_train": int(len(train)),
-        "n_valid": int(len(valid)),
-        "n_test": int(len(test)),
-        "negative_ratio": NEGATIVE_RATIO,
-        "split_unit": "purchase_event",
-        "split_method": "chronological_timestamp_8_1_1",
-        "negative_exclusion": "products_purchased_by_user_at_or_before_sample_timestamp",
-        "negative_registration_rule": "registered_at <= positive_timestamp",
-        "outputs": summaries,
-    }
+    split_meta = SplitMeta(
+        seed=SEED,
+        train_end=train_end.to_pydatetime(),
+        valid_end=valid_end.to_pydatetime(),
+        n_train=int(len(train)),
+        n_valid=int(len(valid)),
+        n_test=int(len(test)),
+    )
+    write_json_atomic(OUTPUT_DIR / "meta.json", split_meta.model_dump(mode="json"))
 
-    with (OUTPUT_DIR / "meta.json").open("w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+    # Two-Tower 전용 부가 정보는 별도 파일에 둔다.
+    write_json_atomic(
+        OUTPUT_DIR / "two_tower_meta.json",
+        {
+            "split_meta_file": "meta.json",
+            "negative_ratio": NEGATIVE_RATIO,
+            "split_unit": "purchase_event",
+            "split_method": "chronological_timestamp_8_1_1",
+            "negative_exclusion": "products_purchased_by_user_at_or_before_sample_timestamp",
+            "negative_registration_rule": "registered_at <= positive_timestamp",
+            "outputs": summaries,
+        },
+    )
 
     print("\n모든 데이터셋 생성 완료!")
     print(f"출력 디렉터리: {OUTPUT_DIR}")
