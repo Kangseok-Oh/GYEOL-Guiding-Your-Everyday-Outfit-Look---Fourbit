@@ -32,6 +32,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import yaml
+from pydantic import BaseModel
 
 from src.contracts.schemas import Event, Product, User
 from src.simulator import SyntheticUserSimulator
@@ -88,7 +89,10 @@ def load_products(path: Path, sim_end: datetime, tz: ZoneInfo) -> list[Product]:
         & (frame["registered_at"] <= pd.Timestamp(sim_end))
     ].copy()
     if len(frame) < n_before:
-        LOG.warning("등록일이 없거나 sim_end 이후인 상품 %s개를 제외했습니다.", f"{n_before - len(frame):,}")
+        LOG.warning(
+            "등록일이 없거나 sim_end 이후인 상품 %s개를 제외했습니다.",
+            f"{n_before - len(frame):,}",
+        )
     if frame.empty:
         raise ValueError("시뮬레이션 기준일까지 등록된 상품이 없습니다.")
 
@@ -156,7 +160,7 @@ def sample_from_groups(
     seen = set(exclude)
     for rank in ranks:
         remaining = int(rank)
-        for (items, _), count in zip(groups, counts):
+        for (items, _), count in zip(groups, counts, strict=True):
             if remaining < count:
                 pid = items[remaining].product_id
                 if pid not in seen:
@@ -240,8 +244,9 @@ KNOWN_EVENT_TYPES = {
 }
 
 
-def event_record(event: Event) -> dict[str, Any]:
-    record = event.model_dump(mode="python")
+def event_record(row: BaseModel) -> dict[str, Any]:
+    """pydantic 행(Event/User)을 dict로 바꾸고 Enum은 값 문자열로 바꾼다."""
+    record = row.model_dump(mode="python")
     return {k: (v.value if isinstance(v, Enum) else v) for k, v in record.items()}
 
 
@@ -363,7 +368,8 @@ def write_events_stream(
                 )
                 if not recommendation_ids:
                     raise RuntimeError(
-                        f"등록일 조건을 만족하는 추천 상품이 없습니다: user_id={user.user_id}, now={now}"
+                        "등록일 조건을 만족하는 추천 상품이 없습니다: "
+                        f"user_id={user.user_id}, now={now}"
                     )
                 # The simulator is the single source of behavior logic.
                 response_events = simulator.respond(user.user_id, recommendation_ids, now)
@@ -455,7 +461,8 @@ def verify_events(
 
     # 이벤트 시점 기준 신상품(등록 new_item_window_days일 이내) 노출 수
     is_impression = frame["event_type"] == "impression"
-    item_age = frame.loc[is_impression, "timestamp"] - frame.loc[is_impression, "product_id"].map(registered)
+    impression_registered = frame.loc[is_impression, "product_id"].map(registered)
+    item_age = frame.loc[is_impression, "timestamp"] - impression_registered
     new_item_impressions = int(
         ((item_age >= pd.Timedelta(0)) & (item_age <= simulator.new_item_window)).sum()
     )
@@ -495,25 +502,30 @@ def write_generation_meta(path: Path, meta: dict[str, Any]) -> None:
 CONTRACT_SAMPLE_ROWS = 2_000
 
 
-def _sample_validate(frame: pd.DataFrame, model: type, name: str) -> None:
+def _sample_validate(frame: pd.DataFrame, model: type[BaseModel], name: str) -> None:
     """schemas.py 지침대로 대량 데이터는 샘플만 pydantic으로 검증한다."""
     sample = frame.sample(n=min(CONTRACT_SAMPLE_ROWS, len(frame)), random_state=0)
     for record in sample.to_dict("records"):
         clean = {k: (None if (v is None or (isinstance(v, float) and np.isnan(v))) else v)
                  for k, v in record.items()}
-        if clean.get("position") is not None:
-            clean["position"] = int(clean["position"])
+        position = clean.get("position")
+        if position is not None:
+            clean["position"] = int(position)
         try:
             model.model_validate(clean)
         except Exception as exc:
-            raise AssertionError(f"{name} 샘플이 schemas.{model.__name__}와 맞지 않습니다: {clean}") from exc
+            raise AssertionError(
+                f"{name} 샘플이 schemas.{model.__name__}와 맞지 않습니다: {clean}"
+            ) from exc
 
 
 def check_event_contract(frame: pd.DataFrame) -> None:
     """schemas.Event 계약: 컬럼, event_type별 필드 규칙, 샘플 검증."""
     expected = list(Event.model_fields)
     if list(frame.columns) != expected:
-        raise AssertionError(f"events 컬럼이 Event 스키마와 다릅니다: {list(frame.columns)} != {expected}")
+        raise AssertionError(
+            f"events 컬럼이 Event 스키마와 다릅니다: {list(frame.columns)} != {expected}"
+        )
     is_search = frame["event_type"] == "search"
     is_impression = frame["event_type"] == "impression"
     if (is_search != frame["product_id"].isna()).any():
@@ -531,7 +543,9 @@ def check_user_contract(frame: pd.DataFrame) -> None:
     """schemas.User 계약: 컬럼과 샘플 검증."""
     expected = list(User.model_fields)
     if list(frame.columns) != expected:
-        raise AssertionError(f"users 컬럼이 User 스키마와 다릅니다: {list(frame.columns)} != {expected}")
+        raise AssertionError(
+            f"users 컬럼이 User 스키마와 다릅니다: {list(frame.columns)} != {expected}"
+        )
     _sample_validate(frame, User, "users")
 
 
