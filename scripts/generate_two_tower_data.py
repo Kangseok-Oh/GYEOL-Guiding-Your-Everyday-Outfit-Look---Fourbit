@@ -218,7 +218,7 @@ def make_split(
 
     try:
         total_users = len(starts)
-        for user_number, (start, end) in enumerate(zip(starts, ends,strict=True), start=1):
+        for user_number, (start, end) in enumerate(zip(starts, ends, strict=True), start=1):
             code = sorted_codes[start]
             user_id = str(unique_users[code])
             row_indices = order[start:end]

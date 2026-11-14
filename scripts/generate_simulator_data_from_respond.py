@@ -152,7 +152,7 @@ def sample_from_groups(
     seen = set(exclude)
     for rank in ranks:
         remaining = int(rank)
-        for (items, _), count in zip(groups, counts,strict=True):
+        for (items, _), count in zip(groups, counts, strict=True):
             if remaining < count:
                 pid = items[remaining].product_id
                 if pid not in seen:
