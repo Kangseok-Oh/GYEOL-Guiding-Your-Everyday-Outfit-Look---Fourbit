@@ -34,7 +34,7 @@ import pyarrow.parquet as pq
 import yaml
 
 from src.contracts.schemas import Event, Product, User
-from src.simulator import SyntheticUserSimulator
+from src.simulator.generator import SyntheticUserSimulator
 from src.simulator.generator import to_aware_datetime
 
 LOG = logging.getLogger("generate_simulator_data")
