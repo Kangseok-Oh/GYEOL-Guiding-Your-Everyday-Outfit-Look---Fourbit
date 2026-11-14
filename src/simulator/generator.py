@@ -378,7 +378,9 @@ class SyntheticUserSimulator:
 
         sim_now = self.sim_end()
         start_date = datetime(2018, 9, 20, tzinfo=self.timezone)
-        max_days = max(0, (sim_now - start_date).days)
+        # 가입일은 sim_end 1~max_days일 전. 0일(=sim_end 당일 0시)이면 활동할 시간이
+        # 없어 이벤트 없는 사용자가 생기므로 제외한다.
+        max_days = max(1, (sim_now - start_date).days)
 
         for index in range(n_users):
             user_id = f"U{index}"
@@ -389,7 +391,7 @@ class SyntheticUserSimulator:
                 self.rng, gender_names, [float(gender_dist[x]) for x in gender_names]
             )
             persona_name = self._weighted_choice(self.rng, persona_names, persona_weights)
-            signup_at = sim_now - timedelta(days=int(self.rng.integers(max_days + 1)))
+            signup_at = sim_now - timedelta(days=int(self.rng.integers(1, max_days + 1)))
             persona = Persona(persona_name)
             user = User(
                 user_id=user_id,
