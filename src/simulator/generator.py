@@ -5,11 +5,12 @@ and deterministic Event IDs. Product/User/Event field definitions remain owned b
 ``src.contracts.schemas``.
 
 Persona behavior (configs/simulator.yaml ``personas.*.behavior``):
-    like_click / no_like_click : 사용자 선호 소분류(연령·성별로 정한 preferred category_l3)
-                             상품 / 그 외 상품의 view 확률 배수
-    like_cat               : 페르소나 선호 카테고리 (category_l3 값과 정확히 일치).
-                             배치 생성기가 transitions.like_click 확률로 노출 후보에 섞는다.
-    like_cat_click         : like_cat 상품의 view 확률 배수 (없으면 1.0 = 효과 없음)
+    like_cat               : 페르소나가 좋아하는 소분류 목록 (category_l3 값과 정확히 일치).
+                             배치 생성기가 transitions.like_cat_exposure 확률로 노출 후보에 섞는다.
+    like_click / no_like_click : like_cat 상품 / 그 외 상품의 view 확률 배수
+
+transitions.like_click : 사용자 선호 대분류(연령·성별로 정한 category_l1) 상품의 view 배수.
+                         like_click/no_like_click과 함께 곱한다.
     new_product_click      : now 기준 등록 new_item_window_days일 이내 상품의 view 배수
     iv/sv/vc/cp_ratio      : impression->view / search->view / view->cart / cart->purchase 배수
     price.ratio_apply      : 가격 배수 적용 단계. 1=view, 2=cart, 3=purchase
@@ -43,6 +44,10 @@ PRICE_STEP_KEYS = {1: "iv_ratio", 2: "vc_ratio", 3: "cp_ratio"}
 # 반응 이벤트(view/cart/purchase) 사이 최대 간격 기본값(초)
 DEFAULT_REACTION_MAX_INTERVAL_SECONDS = 30
 STAGE_RATIO_KEYS = ("iv_ratio", "sv_ratio", "vc_ratio", "cp_ratio")
+# transitions.like_cat_exposure가 없을 때 (이전 transitions.like_click 값)
+DEFAULT_LIKE_CAT_EXPOSURE = 0.5
+# transitions.random_exposure가 없을 때 (카탈로그 전체 무작위 노출 비율)
+DEFAULT_RANDOM_EXPOSURE = 0.3
 
 # ---- event_id / session_id 구간 ----
 # schemas는 "E/S + 숫자"만 허용하므로 접두어 문자가 아니라 숫자 구간으로 나눈다.
@@ -255,14 +260,50 @@ class SyntheticUserSimulator:
         out: dict[str, float] = {}
         for key in ("impression_to_view", "search_to_view", "view_to_cart", "cart_to_purchase"):
             out[key] = self._check_probability(raw[key], f"transitions.{key}")
-        # 배치 생성기가 추천 후보 구성/검색 세션 비율에 사용하는 선택 키
-        out["like_click"] = self._check_probability(
-            raw.get("like_click", 0.0) or 0.0, "transitions.like_click"
+        # 사용자 선호 대분류(연령·성별 기반) 상품의 view 확률 배수
+        out["like_click"] = self._check_multiplier(
+            raw.get("like_click", 1.0), "transitions.like_click"
         )
+        # 배치 생성기가 추천 후보에 페르소나 like_cat 상품을 섞는 확률
+        raw_exposure = raw.get("like_cat_exposure")
+        if raw_exposure is None:
+            logger.warning(
+                "transitions.like_cat_exposure가 없어 기본값 %s를 사용합니다 "
+                "(transitions.like_click은 이제 선호 대분류 클릭 배수입니다).",
+                DEFAULT_LIKE_CAT_EXPOSURE,
+            )
+            raw_exposure = DEFAULT_LIKE_CAT_EXPOSURE
+        out["like_cat_exposure"] = self._check_probability(
+            raw_exposure, "transitions.like_cat_exposure"
+        )
+        # 배치 생성기가 추천 후보에 카탈로그 전체 무작위 상품을 섞는 확률
+        raw_random = raw.get("random_exposure")
+        if raw_random is None:
+            logger.warning(
+                "transitions.random_exposure가 없어 기본값 %s를 사용합니다.",
+                DEFAULT_RANDOM_EXPOSURE,
+            )
+            raw_random = DEFAULT_RANDOM_EXPOSURE
+        out["random_exposure"] = self._check_probability(raw_random, "transitions.random_exposure")
+        if out["like_cat_exposure"] + out["random_exposure"] > 1.0 + 1e-9:
+            raise SimulatorConfigError(
+                "transitions.like_cat_exposure + random_exposure는 1 이하여야 합니다: "
+                f"{out['like_cat_exposure']} + {out['random_exposure']}"
+            )
         out["search_session_ratio"] = self._check_probability(
             raw.get("search_session_ratio", 0.0) or 0.0, "transitions.search_session_ratio"
         )
         return out
+
+    @staticmethod
+    def _check_multiplier(value: Any, name: str) -> float:
+        try:
+            multiplier = float(value)
+        except (TypeError, ValueError) as exc:
+            raise SimulatorConfigError(f"{name} 값이 숫자가 아닙니다: {value!r}") from exc
+        if not np.isfinite(multiplier) or multiplier < 0:
+            raise SimulatorConfigError(f"{name}은(는) 0 이상이어야 합니다: {multiplier}")
+        return multiplier
 
     @staticmethod
     def _check_probability(value: Any, name: str) -> float:
@@ -310,7 +351,6 @@ class SyntheticUserSimulator:
                 "like_cat": frozenset(str(c).strip() for c in (behavior.get("like_cat") or [])),
                 "like_click": float(behavior.get("like_click", 1.0)),
                 "no_like_click": float(behavior.get("no_like_click", 1.0)),
-                "like_cat_click": float(behavior.get("like_cat_click", 1.0)),
                 "new_product_click": float(behavior.get("new_product_click", 1.0)),
                 **{key: float(behavior.get(key, 1.0)) for key in STAGE_RATIO_KEYS},
                 "price_apply": self._parse_ratio_apply(price.get("ratio_apply"), name),
@@ -583,7 +623,8 @@ class SyntheticUserSimulator:
         persona = user.persona.value
         behavior = self.behaviors[persona]
         liked_ids = self._liked_ids[persona]
-        preferred_l3 = self._preferences[user.user_id]["category_l3"]
+        preferred_l1 = self._preferences[user.user_id]["category_l1"]
+        preferred_l1_multiplier = self.transitions["like_click"]
         if entry == "search":
             base_view = self.transitions["search_to_view"]
             entry_ratio = behavior["sv_ratio"]
@@ -603,11 +644,11 @@ class SyntheticUserSimulator:
 
         for product_id in product_ids:
             product = self.product_by_id[product_id]
-            # 사용자 선호 소분류(연령·성별 기반) -> like_click / no_like_click
-            preferred = product.category_l3 in preferred_l3
-            preference_multiplier = behavior["like_click" if preferred else "no_like_click"]
-            # 페르소나 like_cat -> like_cat_click (기본 1.0)
-            like_cat_multiplier = behavior["like_cat_click"] if product_id in liked_ids else 1.0
+            # 페르소나가 좋아하는 소분류(like_cat) -> like_click, 그 외 -> no_like_click
+            liked = product_id in liked_ids
+            like_multiplier = behavior["like_click" if liked else "no_like_click"]
+            # 사용자 선호 대분류(연령·성별 기반, 선호 소분류 포함) -> transitions.like_click
+            l1_multiplier = preferred_l1_multiplier if product.category_l1 == preferred_l1 else 1.0
             registered_at = self._registered_at(product)
             is_new = (
                 registered_at is not None
@@ -619,8 +660,8 @@ class SyntheticUserSimulator:
             p_view = self._clamp_probability(
                 base_view,
                 entry_ratio,
-                preference_multiplier,
-                like_cat_multiplier,
+                like_multiplier,
+                l1_multiplier,
                 new_multiplier,
                 price_multipliers.get("iv_ratio", 1.0),
             )

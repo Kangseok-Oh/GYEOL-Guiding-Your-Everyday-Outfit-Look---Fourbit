@@ -176,26 +176,42 @@ def choose_recommendations(
     rng: np.random.Generator,
     k: int,
     like_exposure: float,
+    random_exposure: float,
 ) -> list[str]:
     """
-    이미 등록된 상품 중 k개를 중복 없이 고른다.
-    - 슬롯마다 like_exposure(transitions.like_click) 확률로 페르소나 like_cat 상품
-    - 나머지는 유저 선호 l3 -> 선호 l1 -> 전체 순으로 후보가 있는 첫 풀에서
-    """
-    n_like = int(rng.binomial(k, like_exposure)) if like_exposure > 0 else 0
-    selected = sample_from_groups([pools["like"]], at, n_like, rng, exclude=set())
+    로그 생성용 임시 노출 규칙. 이미 등록된 상품 중 k개를 중복 없이 고른다.
+    (팀 추천 모델이 아니라, 학습 로그를 만들기 위해 무엇을 보여 줄지 정하는 규칙)
 
-    rest = k - len(selected)
-    for groups in (pools["l3"], [pools["l1"]], [all_pool]):
+    슬롯을 세 갈래로 나눈다 (다항 분포로 슬롯 수 결정):
+    - like_exposure   (transitions.like_cat_exposure): 페르소나 like_cat 상품
+    - random_exposure (transitions.random_exposure)  : 카탈로그 전체에서 무작위
+    - 나머지                                         : 유저 선호 l3 -> 선호 l1 -> 전체
+    한 풀에 상품이 모자라면 선호 -> 전체 순으로 채워 가능한 한 k개를 맞춘다.
+    """
+    preferred_share = max(0.0, 1.0 - like_exposure - random_exposure)
+    n_like, n_random, n_preferred = (
+        int(n) for n in rng.multinomial(k, [like_exposure, random_exposure, preferred_share])
+    )
+
+    selected = sample_from_groups([pools["like"]], at, n_like, rng, exclude=set())
+    selected += sample_from_groups([all_pool], at, n_random, rng, exclude=set(selected))
+
+    # 선호 슬롯 + 앞에서 못 채운 슬롯: 선호 l3 -> 선호 l1 순으로 후보가 있는 첫 풀
+    for groups in (pools["l3"], [pools["l1"]]):
+        rest = k - len(selected)
         if rest <= 0:
             break
         if sum(available_count(pool, at) for pool in groups) == 0:
             continue
-        picked = sample_from_groups(groups, at, rest, rng, exclude=set(selected))
-        selected.extend(picked)
-        break  # 기존 동작: 후보가 있는 첫 풀에서만 채운다
+        selected += sample_from_groups(groups, at, rest, rng, exclude=set(selected))
+        break
 
-    # like 상품이 항상 앞에 오지 않도록 순서를 섞는다 (추천 순위 = position)
+    # 그래도 모자라면 전체에서 채운다
+    rest = k - len(selected)
+    if rest > 0:
+        selected += sample_from_groups([all_pool], at, rest, rng, exclude=set(selected))
+
+    # 갈래별 상품이 특정 순위에 몰리지 않도록 순서를 섞는다 (position = 노출 순위)
     return [selected[i] for i in rng.permutation(len(selected))]
 
 
@@ -283,7 +299,8 @@ def write_events_stream(
         raise ValueError("생성된 사용자가 없습니다.")
 
     tz = simulator.timezone
-    like_exposure = simulator.transitions["like_click"]
+    like_exposure = simulator.transitions["like_cat_exposure"]
+    random_exposure = simulator.transitions["random_exposure"]
     search_ratio = simulator.transitions["search_session_ratio"]
 
     user_pools, l3_cache, all_pool = build_pools(simulator, tz)
@@ -361,7 +378,13 @@ def write_events_stream(
 
             if response_events is None:
                 recommendation_ids = choose_recommendations(
-                    pools, all_pool, at, rng, k=k, like_exposure=like_exposure
+                    pools,
+                    all_pool,
+                    at,
+                    rng,
+                    k=k,
+                    like_exposure=like_exposure,
+                    random_exposure=random_exposure,
                 )
                 if not recommendation_ids:
                     raise RuntimeError(
@@ -705,7 +728,9 @@ def main() -> None:
             "new_item_window_days": simulator.new_item_window.days,
             # simulator.yaml의 scale.new_item_ratio(null) 대신 실제 상품 등록일로 계산한 값
             "new_item_ratio_at_sim_date": new_item_ratio(simulator, sim_end),
-            "like_exposure": simulator.transitions["like_click"],
+            "like_cat_exposure": simulator.transitions["like_cat_exposure"],
+            "random_exposure": simulator.transitions["random_exposure"],
+            "preferred_l1_click": simulator.transitions["like_click"],
             "search_session_ratio": simulator.transitions["search_session_ratio"],
             "users_file": str(users_path),
             "events_file": str(events_path),

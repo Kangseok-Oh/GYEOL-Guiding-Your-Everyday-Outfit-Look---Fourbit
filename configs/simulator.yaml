@@ -76,7 +76,7 @@ personas:
     behavior:
       new_product_click: 1.8
       no_like_click: 1.5
-      like_click: 1.0
+      like_click: 1.8
       like_cat: ["스웨터","상의","부츠","캡모자","가디건"]
       iv_ratio: 1.0
       sv_ratio: 1.0
@@ -129,8 +129,8 @@ personas:
     behavior:
       new_product_click: 1.8
       no_like_click: 1.2
-      like_click: 1.0
-      like_cat: ["샌들","단화","장갑","장난감","쿠션"]
+      like_click: 1.6
+      like_cat: ["샌들","단화","장갑","장난감","원피스"]
       iv_ratio: 1.0
       sv_ratio: 1.0
       vc_ratio: 1.3
@@ -175,7 +175,9 @@ transitions:
   view_to_cart: 0.40
   cart_to_purchase: 0.60
   search_session_ratio: 0.3
-  like_click: 0.5
+  like_click: 1.5
+  like_cat_exposure: 0.3 # 배치 생성 목록에 like_cat 상품을 섞을 확률
+  random_exposure: 0.3 # 배치 생성 목록을 카탈로그 전체에서 무작위로 고를 확률
 realtime:
   enabled: false
   events_per_second: null       # TBD: 부하/실시간 정책 팀 합의 필요
