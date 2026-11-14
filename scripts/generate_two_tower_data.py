@@ -242,7 +242,7 @@ def make_split(
             out_labels = [np.ones(len(user_rows), dtype=np.int8)]
             out_times = [user_times]
 
-            for row_idx, purchase_time in user_times:
+            for purchase_time in user_times:
                 # Number of products registered on or before this purchase.
                 eligible_count = int(
                     np.searchsorted(sorted_registered_dates, purchase_time, side="right")
