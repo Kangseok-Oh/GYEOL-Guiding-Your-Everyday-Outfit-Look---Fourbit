@@ -36,7 +36,7 @@ import yaml
 from pydantic import BaseModel
 
 from src.contracts.schemas import Event, Product, User
-from src.simulator.generator import SyntheticUserSimulator, to_aware_datetime
+from src.simulator.generator import to_aware_datetime, SyntheticUserSimulator
 
 LOG = logging.getLogger("generate_simulator_data")
 
@@ -729,6 +729,7 @@ def main() -> None:
             "new_item_ratio_at_sim_date": new_item_ratio(simulator, sim_end),
             "like_cat_exposure": simulator.transitions["like_cat_exposure"],
             "random_exposure": simulator.transitions["random_exposure"],
+            "position_bias_eta": simulator.position_eta,
             "preferred_l1_click": simulator.transitions["like_click"],
             "search_session_ratio": simulator.transitions["search_session_ratio"],
             "users_file": str(users_path),

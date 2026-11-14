@@ -12,7 +12,8 @@ scale:
   n_events: 1000000
   new_item_window_days: 7
   new_item_ratio: null         # 실제 상품 등록일 분포로 계산할 값
-
+position_bias:
+  eta: 0.5   # 노출 순위 효과. 0이면 없음, 1.0이면 강함
 # 고객 생성 설정
 customer:
   age_group_distribution:
@@ -178,6 +179,7 @@ transitions:
   like_click: 1.5
   like_cat_exposure: 0.3 # 배치 생성 목록에 like_cat 상품을 섞을 확률
   random_exposure: 0.3 # 배치 생성 목록을 카탈로그 전체에서 무작위로 고를 확률
+  
 realtime:
   enabled: false
   events_per_second: null       # TBD: 부하/실시간 정책 팀 합의 필요

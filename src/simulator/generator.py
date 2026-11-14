@@ -11,6 +11,8 @@ Persona behavior (configs/simulator.yaml ``personas.*.behavior``):
 
 transitions.like_click : 사용자 선호 대분류(연령·성별로 정한 category_l1) 상품의 view 배수.
                          like_click/no_like_click과 함께 곱한다.
+position_bias.eta      : 노출 순위 효과. impression->view에 (1/position)^eta를 목록 평균 1로
+                         정규화해 곱한다 (위쪽일수록 높음, 평균 클릭률 유지). 0이면 효과 없음.
     new_product_click      : now 기준 등록 new_item_window_days일 이내 상품의 view 배수
     iv/sv/vc/cp_ratio      : impression->view / search->view / view->cart / cart->purchase 배수
     price.ratio_apply      : 가격 배수 적용 단계. 1=view, 2=cart, 3=purchase
@@ -161,6 +163,7 @@ class SyntheticUserSimulator:
         self.new_item_window = timedelta(
             days=int(self.sim_config["scale"].get("new_item_window_days", 7))
         )
+        self.position_eta = self._parse_position_bias()
         self.behaviors = self._parse_behaviors()
         self.like_products, self._liked_ids = self._build_like_index()
         self._create_users()
@@ -254,6 +257,26 @@ class SyntheticUserSimulator:
                 ", ".join(f"{key}->{value!r}" for value, key in sorted(missing.items())),
                 sorted(self.by_l1),
             )
+
+    def _parse_position_bias(self) -> float:
+        """position_bias.eta: 노출 순위 효과의 세기. 0이면 순위 효과 없음."""
+        cfg = self.sim_config.get("position_bias")
+        if cfg is None:
+            logger.warning("position_bias 설정이 없어 노출 순위 효과를 적용하지 않습니다 (eta=0).")
+            return 0.0
+        return self._check_multiplier((cfg or {}).get("eta", 0.0), "position_bias.eta")
+
+    def position_multipliers(self, n_items: int) -> list[float]:
+        """노출 목록 길이 n_items에 대한 순위별 view 확률 배수.
+
+        (1/position)^eta를 목록 평균이 1이 되게 나눈다. 위쪽일수록 크고,
+        목록 전체의 평균 클릭률은 순위 효과가 없을 때와 같게 유지된다.
+        """
+        if n_items <= 0:
+            return []
+        raw = [(1.0 / position) ** self.position_eta for position in range(1, n_items + 1)]
+        mean = sum(raw) / len(raw)
+        return [value / mean for value in raw]
 
     def _parse_transitions(self) -> dict[str, float]:
         raw = self.sim_config["transitions"]
@@ -618,6 +641,8 @@ class SyntheticUserSimulator:
     ) -> list[Event]:
         """entry='impression' 또는 'search' 경로로 view/cart/purchase를 시뮬레이션.
 
+        impression 경로에서는 product_ids 순서가 노출 순위(position 1부터)이며,
+        순위 배수(position_multipliers)를 view 확률에 곱한다. search 결과에는 순위가 없다.
         schemas.Event 규칙: view/cart/purchase는 product_id만 갖고 query·position은 None.
         """
         persona = user.persona.value
@@ -628,9 +653,11 @@ class SyntheticUserSimulator:
         if entry == "search":
             base_view = self.transitions["search_to_view"]
             entry_ratio = behavior["sv_ratio"]
+            position_factors = [1.0] * len(product_ids)
         else:
             base_view = self.transitions["impression_to_view"]
             entry_ratio = behavior["iv_ratio"]
+            position_factors = self.position_multipliers(len(product_ids))
 
         events: list[Event] = []
         cursor = now
@@ -642,7 +669,7 @@ class SyntheticUserSimulator:
             )
             return cursor
 
-        for product_id in product_ids:
+        for product_id, position_factor in zip(product_ids, position_factors, strict=True):
             product = self.product_by_id[product_id]
             # 페르소나가 좋아하는 소분류(like_cat) -> like_click, 그 외 -> no_like_click
             liked = product_id in liked_ids
@@ -664,6 +691,7 @@ class SyntheticUserSimulator:
                 l1_multiplier,
                 new_multiplier,
                 price_multipliers.get("iv_ratio", 1.0),
+                position_factor,
             )
             if self.rng.random() >= p_view:
                 continue
