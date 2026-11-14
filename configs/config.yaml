@@ -109,3 +109,17 @@ continuous_training:
 abtest:
   confidence_level: 0.95       # (명세) 95% 신뢰구간
   test: chi_square             # (명세) chi_square | z_test
+  # 실험 실행 (python -m src.abtest.experiment). B만 쓴다
+  experiment: strategy_compare
+  strategies: [popular, full_pipeline]   # 첫 번째가 control (src/contracts/pipeline.py STRATEGY_*)
+  n_users: 1000
+  rounds: 3                    # 사용자당 요청 횟수
+  interval_minutes: 60         # 라운드 간격 (시뮬레이션 시각)
+  n_items: 50                  # 요청당 추천 수 (명세 HitRate@50과 맞춤)
+  simulator: category_affinity # 임시 시뮬레이터. A 시뮬레이터가 들어오면 "모듈:함수"로 바꾼다
+  affinity_simulator:          # 임시 시뮬레이터 반응 확률 (src/abtest/simulator.py)
+    base_ctr: 0.01             # 1위 상품, 관심 없는 중분류일 때 클릭 확률 (50개 목록에서 사용자 CTR이 포화되지 않게)
+    position_decay: 0.1        # 순위가 내려갈수록 클릭 확률 감소
+    affinity_boost: 4.0        # 관심도 1.0인 중분류는 클릭 확률 5배
+    cart_rate: 0.4             # 클릭 → 장바구니 (로그 0.42)
+    purchase_rate: 0.6         # 장바구니 → 구매 (로그 0.63)
