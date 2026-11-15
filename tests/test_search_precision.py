@@ -7,7 +7,12 @@ import pytest
 import torch
 
 from src.search import embedding as embedding_module
-from src.search.embedding import AUTO_MIN_SPEEDUP, ClipEmbedder
+from src.search.embedding import (
+    AUTO_MIN_SPEEDUP,
+    TORCH_THREADS_ENV,
+    ClipEmbedder,
+    resolve_torch_threads,
+)
 
 
 def _bare(bf16: bool = False) -> ClipEmbedder:
@@ -56,8 +61,10 @@ def test_from_config_override_takes_precedence(monkeypatch: pytest.MonkeyPatch) 
         text_max_length: int,
         batch_size: int,
         cpu_precision: str = "float32",
+        torch_threads: int = 0,
     ) -> None:
         seen["precision"] = cpu_precision
+        seen["threads"] = torch_threads
 
     monkeypatch.setattr(ClipEmbedder, "__init__", fake_init)
     cfg = {
@@ -76,3 +83,46 @@ def test_from_config_override_takes_precedence(monkeypatch: pytest.MonkeyPatch) 
         {"search": {k: v for k, v in cfg["search"].items() if k != "cpu_precision"}}
     )
     assert seen["precision"] == "float32"  # 설정이 없으면 float32
+
+
+@pytest.mark.parametrize(
+    ("config_value", "env", "expected"),
+    [
+        (0, {}, 0),  # 기본: torch 기본값
+        (None, {}, 0),
+        (8, {}, 8),
+        (8, {TORCH_THREADS_ENV: "16"}, 16),  # 환경변수가 우선
+        (8, {TORCH_THREADS_ENV: ""}, 8),  # 빈 값은 없는 것으로 본다
+    ],
+)
+def test_resolve_torch_threads(config_value: Any, env: dict[str, str], expected: int) -> None:
+    assert resolve_torch_threads(config_value, env) == expected
+
+
+@pytest.mark.parametrize("bad", ["abc", "-1"])
+def test_resolve_torch_threads_rejects_bad_values(bad: str) -> None:
+    with pytest.raises(ValueError, match=TORCH_THREADS_ENV):
+        resolve_torch_threads(0, {TORCH_THREADS_ENV: bad})
+
+
+def test_from_config_passes_torch_threads(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def fake_init(self: ClipEmbedder, *args: Any, torch_threads: int = 0, **kw: Any) -> None:
+        seen["threads"] = torch_threads
+
+    monkeypatch.setattr(ClipEmbedder, "__init__", fake_init)
+    monkeypatch.setenv(TORCH_THREADS_ENV, "16")
+    cfg = {
+        "search": {
+            "clip_model": "m",
+            "text_max_length": 64,
+            "image_batch_size": 32,
+            "torch_threads": 4,
+        }
+    }
+    ClipEmbedder.from_config(cfg)
+    assert seen["threads"] == 16
+    monkeypatch.delenv(TORCH_THREADS_ENV)
+    ClipEmbedder.from_config(cfg)
+    assert seen["threads"] == 4
