@@ -47,10 +47,8 @@ from src.contracts.schemas import Event, EventType, Persona, Product, User
 from src.simulator.catalog import load_catalog, preferences_fingerprint
 
 logger = logging.getLogger(__name__)
-KST = ZoneInfo("Asia/Seoul")
 
 # 반응 이벤트(view/cart/purchase) 사이 최대 간격 기본값(초)
-DEFAULT_REACTION_MAX_INTERVAL_SECONDS = 30
 REACTION_STAGES = ("view", "cart", "purchase")
 # 곱셈 방식에서 쓰던 behavior 키. 남아 있으면 조용히 무시하지 않고 설정 오류로 알린다.
 LEGACY_BEHAVIOR_KEYS = (
@@ -65,10 +63,7 @@ LEGACY_BEHAVIOR_KEYS = (
 LEGACY_PRICE_KEYS = ("ratio_apply", "like", "like_ratio", "hate", "hate_ratio")
 # 로짓 계산 시 확률을 이 범위로 제한 (0/1이면 로짓이 무한대)
 PROBABILITY_EPS = 1e-6
-# transitions.like_cat_exposure가 없을 때 (이전 transitions.like_click 값)
-DEFAULT_LIKE_CAT_EXPOSURE = 0.5
-# transitions.random_exposure가 없을 때 (카탈로그 전체 무작위 노출 비율)
-DEFAULT_RANDOM_EXPOSURE = 0.3
+
 
 # ---- event_id / session_id 구간 ----
 # schemas는 "E/S + 숫자"만 허용하므로 접두어 문자가 아니라 숫자 구간으로 나눈다.
@@ -148,15 +143,9 @@ class SyntheticUserSimulator:
         self._base_seed = int(self.config["seed"])
         # 사용자 생성 전용. 반응(respond 등)은 요청마다 _request_rng()으로 따로 만든다.
         self.rng = make_rng("simulator", self._base_seed)
-        self.timezone = ZoneInfo(self.sim_config.get("date", {}).get("timezone", "Asia/Seoul"))
-        self.session_timeout = timedelta(
-            minutes=int(self.sim_config.get("session_timeout_minutes", 30))
-        )
-        self.reaction_max_interval = int(
-            self.sim_config.get(
-                "reaction_max_interval_seconds", DEFAULT_REACTION_MAX_INTERVAL_SECONDS
-            )
-        )
+        self.timezone = ZoneInfo(self._required(["date", "timezone"]))
+        self.session_timeout = timedelta(minutes=int(self._required(["session_timeout_minutes"])))
+        self.reaction_max_interval = int(self._required(["reaction_max_interval_seconds"]))
         if self.reaction_max_interval < 1:
             raise SimulatorConfigError("reaction_max_interval_seconds는 1 이상이어야 합니다.")
         self._event_counter = 0
@@ -182,7 +171,7 @@ class SyntheticUserSimulator:
         self._warn_unmapped_l1()
         self.transitions = self._parse_transitions()
         self.new_item_window = timedelta(
-            days=int(self.sim_config["scale"].get("new_item_window_days", 7))
+            days=int(self._required(["scale", "new_item_window_days"]))
         )
         self.response_model = self._parse_response_model()
         self.position_eta = self.response_model["position_eta"]
@@ -325,34 +314,16 @@ class SyntheticUserSimulator:
                 "(페르소나 behavior.like_click과 이름이 겹쳐 혼동). "
                 "사용자 선호 대분류 효과는 response_model.user_pref_l1로 옮기세요."
             )
-        # 배치 생성기가 추천 후보에 페르소나 like_cat 상품을 섞는 확률
-        raw_exposure = raw.get("like_cat_exposure")
-        if raw_exposure is None:
-            logger.warning(
-                "transitions.like_cat_exposure가 없어 기본값 %s를 사용합니다.",
-                DEFAULT_LIKE_CAT_EXPOSURE,
-            )
-            raw_exposure = DEFAULT_LIKE_CAT_EXPOSURE
-        out["like_cat_exposure"] = self._check_probability(
-            raw_exposure, "transitions.like_cat_exposure"
-        )
-        # 배치 생성기가 추천 후보에 카탈로그 전체 무작위 상품을 섞는 확률
-        raw_random = raw.get("random_exposure")
-        if raw_random is None:
-            logger.warning(
-                "transitions.random_exposure가 없어 기본값 %s를 사용합니다.",
-                DEFAULT_RANDOM_EXPOSURE,
-            )
-            raw_random = DEFAULT_RANDOM_EXPOSURE
-        out["random_exposure"] = self._check_probability(raw_random, "transitions.random_exposure")
+        # 배치 생성기가 추천 후보에 섞는 비율 (페르소나 like_cat / 카탈로그 전체 무작위)
+        for key in ("like_cat_exposure", "random_exposure", "search_session_ratio"):
+            if key not in raw:
+                raise SimulatorConfigError(f"transitions.{key}가 필요합니다.")
+            out[key] = self._check_probability(raw[key], f"transitions.{key}")
         if out["like_cat_exposure"] + out["random_exposure"] > 1.0 + 1e-9:
             raise SimulatorConfigError(
                 "transitions.like_cat_exposure + random_exposure는 1 이하여야 합니다: "
                 f"{out['like_cat_exposure']} + {out['random_exposure']}"
             )
-        out["search_session_ratio"] = self._check_probability(
-            raw.get("search_session_ratio", 0.0) or 0.0, "transitions.search_session_ratio"
-        )
         return out
 
     @staticmethod
@@ -504,15 +475,25 @@ class SyntheticUserSimulator:
 
     def sim_end(self) -> datetime:
         """date.sim_date를 tz-aware datetime으로 반환한다."""
-        sim_date = self.sim_config.get("date", {}).get("sim_date")
-        if sim_date:
-            return to_aware_datetime(sim_date, self.timezone)
-        return datetime(2020, 9, 22, tzinfo=self.timezone)
+        return to_aware_datetime(self._required(["date", "sim_date"]), self.timezone)
+
+    def sim_start(self) -> datetime:
+        """date.start_date (서비스 시작일, 가장 이른 가입일)를 tz-aware datetime으로 반환한다."""
+        return to_aware_datetime(self._required(["date", "start_date"]), self.timezone)
+
+    def _required(self, keys: list[str]) -> Any:
+        """simulator.yaml에서 꼭 있어야 하는 값을 읽는다. 없으면 코드 기본값 대신 오류."""
+        node: Any = self.sim_config
+        for key in keys:
+            if not isinstance(node, dict) or node.get(key) in (None, ""):
+                raise SimulatorConfigError(f"simulator.yaml에 {'.'.join(keys)}가 필요합니다.")
+            node = node[key]
+        return node
 
     def _create_users(self) -> None:
         customer = self.sim_config["customer"]
         age_dist = customer["age_group_distribution"]
-        gender_dist = customer.get("gender_distribution", {"F": 0.5, "M": 0.5})
+        gender_dist = self._required(["customer", "gender_distribution"])
         personas = self.sim_config["personas"]
         persona_names = list(personas)
         persona_weights = [float(personas[name]["ratio"]) for name in persona_names]
@@ -521,7 +502,7 @@ class SyntheticUserSimulator:
         n_users = int(self.sim_config["scale"]["n_users"])
 
         sim_now = self.sim_end()
-        start_date = datetime(2018, 9, 20, tzinfo=self.timezone)
+        start_date = self.sim_start()
         # 가입일은 sim_end 1~max_days일 전. 0일(=sim_end 당일 0시)이면 활동할 시간이
         # 없어 이벤트 없는 사용자가 생기므로 제외한다.
         max_days = max(1, (sim_now - start_date).days)

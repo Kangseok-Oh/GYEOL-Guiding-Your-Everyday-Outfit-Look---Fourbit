@@ -1,18 +1,21 @@
-"""Generate synthetic users and simulator-response events.
+"""Generate synthetic users and simulator-response events (batch log).
 
 Run from the repository root:
-    python scripts/generate_simulator_data_from_respond.py
+    uv run python -m scripts.generate_simulator_data_from_respond
 
 This batch writer delegates ALL customer-response behavior to
 SyntheticUserSimulator.respond() / respond_to_search(). It does not duplicate
 funnel probabilities.
 
-- 추천 세션: 추천 목록 -> respond() -> IMPRESSION, VIEW, CART, PURCHASE
-- 검색 세션: transitions.search_session_ratio(기본 0) 확률로
-             respond_to_search() -> SEARCH, VIEW, CART, PURCHASE
-  기본값 0이면 추천-응답 계약대로 SEARCH 이벤트가 생기지 않는다.
+세션 단위로 생성한다 (GRU 등 세션 모델이 세션 안의 클릭 순서를 배울 수 있게).
+- 세션 시작 시각만 무작위로 뽑고, 한 세션에서 simulator.yaml batch.calls_per_session만큼
+  호출한다. 다음 호출은 직전 응답의 마지막 이벤트 batch.call_gap_minutes 뒤이므로
+  시뮬레이터가 같은 세션으로 잇는다 (session_timeout_minutes 안).
+- 세션의 첫 호출은 transitions.search_session_ratio 확률로 검색(respond_to_search),
+  나머지는 추천(respond)이다. 같은 세션에서는 이미 노출한 상품을 다시 노출하지 않는다.
+- 추천 목록 길이: configs/config.yaml의 recommendation.default_top_n
 
-규모: CLI 인자 > simulator.yaml scale > 기본값(10,000명 / 1,000,000건) 순으로 정한다.
+경로·시드·규모·비율은 configs/에서만 읽는다 (CLI 인자는 규모·시드를 덮어쓸 때만).
 """
 
 from __future__ import annotations
@@ -32,31 +35,21 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
-import yaml
 from pydantic import BaseModel
 
+from src.common.config import get_config, get_path, get_simulator_config
+from src.common.seed import make_rng
 from src.contracts.schemas import Event, Product, User
 from src.simulator.catalog import catalog_fingerprint, load_catalog
 from src.simulator.generator import SyntheticUserSimulator, to_aware_datetime
 
 LOG = logging.getLogger("generate_simulator_data")
 
-DEFAULT_N_USERS = 10_000
-DEFAULT_N_EVENTS = 1_000_000
-RECOMMENDATION_K = 10
+# parquet에 나눠 쓰는 행 수 (메모리 사용량만 바꾸고 결과에는 영향이 없다)
 WRITE_BATCH_ROWS = 50_000
-DEFAULT_LIVE_DIR = "data/live"  # configs/config.yaml의 paths.live가 없을 때
 
 Pool = tuple[list[Product], np.ndarray]  # (등록 시각 순 상품, 등록 시각 datetime64)
 EMPTY_POOL: Pool = ([], np.empty(0, dtype="datetime64[ns]"))
-
-
-def load_yaml(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as stream:
-        value = yaml.safe_load(stream)
-    if not isinstance(value, dict):
-        raise ValueError(f"설정 파일 형식이 올바르지 않습니다: {path}")
-    return value
 
 
 def to_local_naive64(value: Any, tz: ZoneInfo) -> np.datetime64:
@@ -140,6 +133,7 @@ def choose_recommendations(
     k: int,
     like_exposure: float,
     random_exposure: float,
+    exclude: set[str] | None = None,
 ) -> list[str]:
     """
     로그 생성용 임시 노출 규칙. 이미 등록된 상품 중 k개를 중복 없이 고른다.
@@ -150,14 +144,16 @@ def choose_recommendations(
     - random_exposure (transitions.random_exposure)  : 카탈로그 전체에서 무작위
     - 나머지                                         : 유저 선호 l3 -> 선호 l1 -> 전체
     한 풀에 상품이 모자라면 선호 -> 전체 순으로 채워 가능한 한 k개를 맞춘다.
+    exclude(같은 세션에서 이미 노출한 상품)는 다시 고르지 않는다.
     """
+    shown = set(exclude or ())
     preferred_share = max(0.0, 1.0 - like_exposure - random_exposure)
     n_like, n_random, n_preferred = (
         int(n) for n in rng.multinomial(k, [like_exposure, random_exposure, preferred_share])
     )
 
-    selected = sample_from_groups([pools["like"]], at, n_like, rng, exclude=set())
-    selected += sample_from_groups([all_pool], at, n_random, rng, exclude=set(selected))
+    selected = sample_from_groups([pools["like"]], at, n_like, rng, exclude=shown)
+    selected += sample_from_groups([all_pool], at, n_random, rng, exclude=shown | set(selected))
 
     # 선호 슬롯 + 앞에서 못 채운 슬롯: 선호 l3 -> 선호 l1 순으로 후보가 있는 첫 풀
     for groups in (pools["l3"], [pools["l1"]]):
@@ -166,13 +162,13 @@ def choose_recommendations(
             break
         if sum(available_count(pool, at) for pool in groups) == 0:
             continue
-        selected += sample_from_groups(groups, at, rest, rng, exclude=set(selected))
+        selected += sample_from_groups(groups, at, rest, rng, exclude=shown | set(selected))
         break
 
     # 그래도 모자라면 전체에서 채운다
     rest = k - len(selected)
     if rest > 0:
-        selected += sample_from_groups([all_pool], at, rest, rng, exclude=set(selected))
+        selected += sample_from_groups([all_pool], at, rest, rng, exclude=shown | set(selected))
 
     # 갈래별 상품이 특정 순위에 몰리지 않도록 순서를 섞는다 (position = 노출 순위)
     return [selected[i] for i in rng.permutation(len(selected))]
@@ -242,13 +238,41 @@ def build_event_schema(first_frame: pd.DataFrame, tz: ZoneInfo) -> pa.Schema:
     return pa.schema(fields)
 
 
+def session_settings(sim_config: dict[str, Any]) -> dict[str, int]:
+    """simulator.yaml batch 설정 (세션당 호출 수, 호출 간격)."""
+    batch = sim_config.get("batch")
+    if not isinstance(batch, dict):
+        raise ValueError(
+            "simulator.yaml에 batch 설정이 필요합니다 (calls_per_session, call_gap_minutes)."
+        )
+    calls, gap = batch["calls_per_session"], batch["call_gap_minutes"]
+    out = {
+        "calls_min": int(calls["min"]),
+        "calls_max": int(calls["max"]),
+        "gap_min": int(gap["min"]),
+        "gap_max": int(gap["max"]),
+    }
+    if not 1 <= out["calls_min"] <= out["calls_max"]:
+        raise ValueError(f"batch.calls_per_session 범위가 잘못되었습니다: {calls}")
+    if not 0 <= out["gap_min"] <= out["gap_max"]:
+        raise ValueError(f"batch.call_gap_minutes 범위가 잘못되었습니다: {gap}")
+    timeout = int(sim_config["session_timeout_minutes"])
+    if out["gap_max"] >= timeout:
+        raise ValueError(
+            f"batch.call_gap_minutes.max({out['gap_max']})는 session_timeout_minutes({timeout})"
+            "보다 작아야 같은 세션으로 이어집니다."
+        )
+    return out
+
+
 def write_events_stream(
     simulator: SyntheticUserSimulator,
     n_events: int,
     sim_end: datetime,
     output_path: Path,
     rng: np.random.Generator,
-    recommendation_k: int = RECOMMENDATION_K,
+    recommendation_k: int,
+    session: dict[str, int],
 ) -> dict[str, Any]:
     """Call respond()/respond_to_search() and stream exactly n_events to Parquet.
 
@@ -303,6 +327,7 @@ def write_events_stream(
     written = 0
     calls = 0
     search_calls = 0
+    sessions = 0
     started = time.perf_counter()
 
     def flush() -> None:
@@ -319,60 +344,81 @@ def write_events_stream(
         buffer = []
 
     try:
-        # Round-robin users ensures every generated customer gets responses.
+        # Round-robin users ensures every generated customer gets sessions.
         while written < n_events:
-            user = users[calls % len(users)]
-            calls += 1
+            user = users[sessions % len(users)]
+            sessions += 1
+            pools = user_pools[user.user_id]
             lower = max(to_aware_datetime(user.signup_at, tz), first_product_at)
             now = random_event_time(lower, latest_request, rng)
-            at = to_local_naive64(now, tz)
-            pools = user_pools[user.user_id]
-            k = min(recommendation_k, n_events - written)
+            n_calls = int(rng.integers(session["calls_min"], session["calls_max"] + 1))
+            shown: set[str] = set()
 
-            response_events = None
-            if search_ratio > 0 and rng.random() < search_ratio:
-                search = choose_search(pools, l3_cache, at, rng, k)
-                if search is not None:
-                    query, result_ids = search
-                    response_events = simulator.respond_to_search(
-                        user.user_id, query, result_ids, now, new_session=True
+            for call_index in range(n_calls):
+                if written >= n_events or now > latest_request:
+                    break
+                at = to_local_naive64(now, tz)
+                k = min(recommendation_k, n_events - written)
+                calls += 1
+
+                response_events = None
+                if call_index == 0 and search_ratio > 0 and rng.random() < search_ratio:
+                    search = choose_search(pools, l3_cache, at, rng, k)
+                    if search is not None:
+                        query, result_ids = search
+                        response_events = simulator.respond_to_search(
+                            user.user_id, query, result_ids, now, new_session=True
+                        )
+                        search_calls += 1
+
+                if response_events is None:
+                    recommendation_ids = choose_recommendations(
+                        pools,
+                        all_pool,
+                        at,
+                        rng,
+                        k=k,
+                        like_exposure=like_exposure,
+                        random_exposure=random_exposure,
+                        exclude=shown,
                     )
-                    search_calls += 1
+                    if not recommendation_ids:
+                        if shown:
+                            # 이 시각까지 등록된 상품을 이 세션에서 모두 보여 줬다 → 세션 종료
+                            calls -= 1
+                            break
+                        raise RuntimeError(
+                            "등록일 조건을 만족하는 추천 상품이 없습니다: "
+                            f"user_id={user.user_id}, now={now}"
+                        )
+                    shown.update(recommendation_ids)
+                    # The simulator is the single source of behavior logic.
+                    response_events = simulator.respond(user.user_id, recommendation_ids, now)
 
-            if response_events is None:
-                recommendation_ids = choose_recommendations(
-                    pools,
-                    all_pool,
-                    at,
-                    rng,
-                    k=k,
-                    like_exposure=like_exposure,
-                    random_exposure=random_exposure,
+                remaining = n_events - written
+                # respond()는 impression을 먼저 내보낸다. 마지막 응답만 잘라서
+                # 정확한 행 수를 맞춘다 (남은 반응 일부가 빠질 수 있음).
+                retained = response_events[:remaining]
+                buffer.extend(event_record(event) for event in retained)
+                written += len(retained)
+
+                # 다음 호출: 직전 응답의 마지막 이벤트 몇 분 뒤 (같은 세션으로 이어진다)
+                last_at = max(
+                    (to_aware_datetime(e.timestamp, tz) for e in response_events), default=now
                 )
-                if not recommendation_ids:
-                    raise RuntimeError(
-                        "등록일 조건을 만족하는 추천 상품이 없습니다: "
-                        f"user_id={user.user_id}, now={now}"
-                    )
-                # The simulator is the single source of behavior logic.
-                response_events = simulator.respond(user.user_id, recommendation_ids, now)
-
-            remaining = n_events - written
-            # respond()는 impression을 먼저 내보낸다. 마지막 응답만 잘라서
-            # 정확한 행 수를 맞춘다 (남은 반응 일부가 빠질 수 있음).
-            retained = response_events[:remaining]
-            buffer.extend(event_record(event) for event in retained)
-            written += len(retained)
+                gap = int(rng.integers(session["gap_min"], session["gap_max"] + 1))
+                now = last_at + timedelta(minutes=gap)
 
             if len(buffer) >= WRITE_BATCH_ROWS:
                 flush()
 
-            if written and written % 100_000 < len(retained):
+            if written and written % 100_000 < recommendation_k * session["calls_max"]:
                 LOG.info(
-                    "이벤트 저장: %s / %s (%.1f%%), 호출 %s회(검색 %s), %.1f초",
+                    "이벤트 저장: %s / %s (%.1f%%), 세션 %s, 호출 %s회(검색 %s), %.1f초",
                     f"{written:,}",
                     f"{n_events:,}",
                     written / n_events * 100,
+                    f"{sessions:,}",
                     f"{calls:,}",
                     f"{search_calls:,}",
                     time.perf_counter() - started,
@@ -402,9 +448,11 @@ def write_events_stream(
         time.perf_counter() - started,
     )
     return {
+        "n_sessions_started": sessions,
         "n_calls": calls,
         "n_recommendation_calls": calls - search_calls,
         "n_search_sessions": search_calls,
+        "session_settings": session,
         "skipped_users_signup_too_late": skipped_users,
         **file_stats,
     }
@@ -491,7 +539,7 @@ def compute_response_checks(
 ) -> dict[str, Any]:
     """생성 결과가 의도한 반응 구조를 따르는지 요약하고, 기준을 벗어나면 경고한다.
 
-    - 페르소나별 노출 대비 구매율과 전체 구매 중 비중
+    - 페르소나별 노출 대비 구매율과 구매 비중 (추천 노출에서 나온 구매만. 검색 구매는 따로 기록)
     - 사용자 선호 소분류/대분류 상품 vs 그 외 상품의 노출 대비 조회율 (선호 쪽이 높아야 함)
     기준은 simulator.yaml의 checks (max_persona_purchase_share, persona_purchase_rate_range).
     """
@@ -505,9 +553,18 @@ def compute_response_checks(
     frame["persona"] = frame["user_id"].map(persona)
 
     impressions = frame[frame["event_type"] == "impression"].copy()
-    purchases = frame[frame["event_type"] == "purchase"]
+    purchases = frame[frame["event_type"] == "purchase"].copy()
+    # 추천 노출에서 나온 구매만 노출 대비 구매율·구매 비중에 쓴다.
+    # 같은 세션에서 그 상품이 노출된 적이 있으면 추천 구매, 아니면 검색 결과에서 나온 구매다.
+    impressed = set(zip(impressions["session_id"], impressions["product_id"], strict=True))
+    purchases["from_recommendation"] = [
+        (s, p) in impressed
+        for s, p in zip(purchases["session_id"], purchases["product_id"], strict=True)
+    ]
+    rec_purchases = purchases[purchases["from_recommendation"]]
+    search_purchases = purchases[~purchases["from_recommendation"]]
     impressions_by_persona = impressions.groupby("persona").size()
-    purchases_by_persona = purchases.groupby("persona").size()
+    purchases_by_persona = rec_purchases.groupby("persona").size()
     total_purchases = int(purchases_by_persona.sum())
     purchase_rate = {
         str(name): round(float(purchases_by_persona.get(name, 0) / count), 4)
@@ -543,6 +600,14 @@ def compute_response_checks(
         "purchase_rate_by_persona": purchase_rate,
         "purchase_share_by_persona": purchase_share,
         "overall_purchase_rate": round(total_purchases / max(1, len(impressions)), 4),
+        "purchase_basis": "추천 노출에 귀속된 구매 / 노출 수 (검색 세션 구매 제외)",
+        "search_purchases": {
+            "count": len(search_purchases),
+            "share_of_all_purchases": round(len(search_purchases) / max(1, len(purchases)), 4),
+            "by_persona": {
+                str(k): int(v) for k, v in search_purchases.groupby("persona").size().items()
+            },
+        },
         "view_rate_user_pref_l3": {
             "preferred": view_rate(impressions["pref_l3"]),
             "other": view_rate(~impressions["pref_l3"]),
@@ -654,13 +719,14 @@ def clear_live_dir(live_dir: Path) -> None:
             path.rmdir()
 
 
-def resolve_scale(cli_value: int | None, yaml_value: Any, default: int, name: str) -> int:
+def resolve_scale(cli_value: int | None, yaml_value: Any, name: str) -> int:
+    """CLI 인자가 있으면 그 값, 없으면 simulator.yaml scale 값. 둘 다 없으면 오류."""
     if cli_value is not None:
         value = cli_value
     elif yaml_value not in (None, ""):
         value = int(yaml_value)
     else:
-        value = default
+        raise ValueError(f"simulator.yaml scale.{name}가 필요합니다.")
     if value < 1:
         raise ValueError(f"{name}는 1 이상이어야 합니다: {value}")
     return value
@@ -668,62 +734,40 @@ def resolve_scale(cli_value: int | None, yaml_value: Any, default: int, name: st
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
-    parser.add_argument(
-        "--simulator-config",
-        type=Path,
-        default=Path("configs/simulator.yaml"),
-    )
-    parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument(
-        "--n-users",
-        type=int,
-        default=None,
-        help="기본: simulator.yaml scale.n_users, 없으면 10,000",
-    )
-    parser.add_argument(
-        "--n-events",
-        type=int,
-        default=None,
-        help="기본: simulator.yaml scale.n_events, 없으면 1,000,000",
-    )
-    parser.add_argument("--recommendation-k", type=int, default=RECOMMENDATION_K)
+    parser.add_argument("--seed", type=int, default=None, help="기본: config.yaml seed")
+    parser.add_argument("--n-users", type=int, default=None, help="기본: simulator.yaml scale")
+    parser.add_argument("--n-events", type=int, default=None, help="기본: simulator.yaml scale")
     parser.add_argument(
         "--clear-live",
         action="store_true",
-        help="배치 생성에 성공하면 실시간 로그 폴더(paths.live, 기본 data/live)를 비운다. "
+        help="배치 생성에 성공하면 실시간 로그 폴더(paths.live_events의 폴더)를 비운다. "
         "실시간 로그가 남아 있으면 이 옵션 없이는 실행하지 않는다.",
     )
     args = parser.parse_args()
 
-    if args.recommendation_k < 1:
-        raise ValueError("recommendation-k는 1 이상이어야 합니다.")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    app_config = get_config()
+    sim_config = get_simulator_config()
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
-    app_config = load_yaml(args.config)
-    sim_config = load_yaml(args.simulator_config)
-
-    scale = sim_config.setdefault("scale", {}) or {}
-    sim_config["scale"] = scale
-    n_users = resolve_scale(args.n_users, scale.get("n_users"), DEFAULT_N_USERS, "n_users")
-    n_events = resolve_scale(args.n_events, scale.get("n_events"), DEFAULT_N_EVENTS, "n_events")
+    scale = sim_config["scale"]
+    n_users = resolve_scale(args.n_users, scale.get("n_users"), "n_users")
+    n_events = resolve_scale(args.n_events, scale.get("n_events"), "n_events")
     # 시뮬레이터는 scale.n_users로 사용자를 만든다.
     scale["n_users"] = n_users
 
-    seed = int(args.seed if args.seed is not None else app_config.get("seed", 42))
-    date_cfg = sim_config.get("date", {}) or {}
-    timezone = ZoneInfo(date_cfg.get("timezone", "Asia/Seoul"))
-    if not date_cfg.get("sim_date"):
-        raise ValueError("simulator.yaml에 date.sim_date가 필요합니다.")
-    sim_end = to_aware_datetime(date_cfg["sim_date"], timezone)
+    seed = int(args.seed if args.seed is not None else app_config["seed"])
+    app_config["seed"] = seed
+    recommendation_k = int(app_config["recommendation"]["default_top_n"])
+    if recommendation_k < 1:
+        raise ValueError(f"recommendation.default_top_n은 1 이상이어야 합니다: {recommendation_k}")
+    session = session_settings(sim_config)
+    timezone = ZoneInfo(sim_config["date"]["timezone"])
+    sim_end = to_aware_datetime(sim_config["date"]["sim_date"], timezone)
 
-    products_path = Path(app_config["paths"]["products"])
-    users_path = Path(app_config["paths"]["users"])
-    events_path = Path(app_config["paths"]["events"])
-    live_dir = Path(app_config["paths"].get("live", DEFAULT_LIVE_DIR))
+    products_path = get_path("products", app_config)
+    users_path = get_path("users", app_config)
+    events_path = get_path("events", app_config)
+    live_dir = get_path("live_events", app_config).parent
 
     # 배치를 다시 만들면 이전 배치 기준으로 쌓인 실시간 로그는 무효가 된다
     # (같은 user_id가 다른 사용자가 될 수 있음). README 안내에만 맡기지 않고 여기서 막는다.
@@ -741,7 +785,7 @@ def main() -> None:
     LOG.info("상품 로딩 완료: %s개", f"{len(products):,}")
 
     simulator = SyntheticUserSimulator(
-        config={"seed": seed},
+        config=app_config,
         simulator_config=sim_config,
         products=products,
         id_namespace="batch",  # 시드 고정 순번 ID. 실시간 모드(기본 live)와 구간이 겹치지 않는다.
@@ -760,16 +804,17 @@ def main() -> None:
     check_user_contract(saved_users)
     LOG.info("사용자 저장 완료: %s (%s rows)", users_path, f"{n_users:,}")
 
-    # respond() uses the simulator's own deterministic RNG for behavior.
-    # This separate RNG controls recommendation selection and event timestamps.
-    rng = np.random.default_rng(seed + 1)
+    # 반응은 시뮬레이터가 요청마다 정하는 난수로 만든다 (generator._request_rng).
+    # 이 난수는 노출 상품 선택과 세션 시각만 정한다.
+    rng = make_rng("batch_exposure", seed)
     stats = write_events_stream(
         simulator=simulator,
         n_events=n_events,
         sim_end=sim_end,
         output_path=events_path,
         rng=rng,
-        recommendation_k=args.recommendation_k,
+        recommendation_k=recommendation_k,
+        session=session,
     )
 
     response_checks = compute_response_checks(
@@ -783,7 +828,7 @@ def main() -> None:
             "n_users": n_users,
             "n_events": n_events,
             "n_products": len(simulator.products),
-            "recommendation_k": args.recommendation_k,
+            "recommendation_k": recommendation_k,
             "sim_date": sim_end.isoformat(),
             "timezone": str(timezone),
             "new_item_window_days": simulator.new_item_window.days,

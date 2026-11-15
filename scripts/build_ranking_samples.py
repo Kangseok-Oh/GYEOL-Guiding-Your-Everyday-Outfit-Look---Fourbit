@@ -1,7 +1,7 @@
 """Build RankingSample datasets (ranking_train / ranking_valid) from the event log.
 
-Run from the repository root:
-    python scripts/build_ranking_samples.py
+Run from the repository root (after scripts.build_splits):
+    uv run python -m scripts.build_ranking_samples
 
 schemas.RankingSample 계약:
     노출(impression) 1건 = 1행
@@ -13,15 +13,14 @@ schemas.RankingSample 계약:
     같은 세션에서 같은 상품이 여러 번 노출되면, view/purchase는 그 직전 노출 1건에만 붙인다.
 
 시간 분할:
-    configs/config.yaml의 paths.splits_dir/meta.json(SplitMeta)이 있으면 그 경계를 쓴다.
-    없으면 이벤트 시각 기준 train/valid/test = 8/1/1 분위수로 경계를 계산한다.
+    scripts.build_splits가 쓴 paths.splits_dir/meta.json(SplitMeta)의 경계만 쓴다.
+    파일이 없으면 직접 계산하지 않고 멈춘다 (Two-Tower 데이터와 같은 경계를 쓰기 위해).
     샘플은 노출 시각으로 분할하고, test 구간 노출은 만들지 않는다 (스키마는 train/valid만 정의).
     라벨 누수를 막기 위해 각 구간의 라벨은 그 구간 끝 이전에 일어난 view/purchase만 센다.
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import logging
 import os
@@ -31,26 +30,16 @@ from typing import Any
 
 import pandas as pd
 import pyarrow.parquet as pq
-import yaml
 from pydantic import BaseModel
 
+from src.common.config import get_config, get_path
 from src.contracts.schemas import RankingSample, SplitMeta
 
 LOG = logging.getLogger("build_ranking_samples")
 
-DEFAULT_SPLITS_DIR = "data/splits"  # configs/config.yaml의 paths.splits_dir가 없을 때
-DEFAULT_TRAIN_RATIO = 0.8
-DEFAULT_VALID_RATIO = 0.1
+# schemas.py 지침대로 대량 데이터는 샘플만 pydantic으로 검증한다 (검증 표본 크기)
 CONTRACT_SAMPLE_ROWS = 2_000
 EVENT_COLUMNS = ["user_id", "session_id", "event_type", "product_id", "position", "timestamp"]
-
-
-def load_yaml(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as stream:
-        value = yaml.safe_load(stream)
-    if not isinstance(value, dict):
-        raise ValueError(f"설정 파일 형식이 올바르지 않습니다: {path}")
-    return value
 
 
 def load_events(path: Path) -> pd.DataFrame:
@@ -62,44 +51,24 @@ def load_events(path: Path) -> pd.DataFrame:
     return frame
 
 
-def resolve_boundaries(
-    events: pd.DataFrame,
-    splits_dir: Path,
-    train_ratio: float,
-    valid_ratio: float,
-) -> tuple[pd.Timestamp, pd.Timestamp, str]:
-    """(train_end, valid_end, 출처)를 정한다. meta.json이 있으면 그 값을 우선한다."""
+def resolve_boundaries(splits_dir: Path, tz: Any) -> tuple[pd.Timestamp, pd.Timestamp, str]:
+    """scripts.build_splits가 쓴 meta.json에서 (train_end, valid_end, 출처)를 읽는다."""
     meta_path = splits_dir / "meta.json"
-    tz = events["timestamp"].dt.tz
-    if meta_path.exists():
-        with meta_path.open("r", encoding="utf-8") as stream:
-            meta = SplitMeta.model_validate(json.load(stream))
-        train_end = pd.Timestamp(meta.train_end)
-        valid_end = pd.Timestamp(meta.valid_end)
-        if train_end.tzinfo is None:
-            train_end = train_end.tz_localize(tz)
-            valid_end = valid_end.tz_localize(tz)
-        source = str(meta_path)
-    else:
-        if not (0 < train_ratio < 1 and 0 < valid_ratio < 1 and train_ratio + valid_ratio < 1):
-            raise ValueError(
-                f"분할 비율이 잘못되었습니다: train={train_ratio}, valid={valid_ratio}"
-            )
-        # parquet의 시각 단위(us/ns)와 무관하게 datetime 그대로 분위수를 구한다.
-        ordered = events["timestamp"].sort_values(ignore_index=True)
-        last = len(ordered) - 1
-        train_end = pd.Timestamp(ordered.iloc[int(last * train_ratio)]).floor("s")
-        valid_end = pd.Timestamp(ordered.iloc[int(last * (train_ratio + valid_ratio))]).floor("s")
-        source = f"이벤트 시각 분위수 ({train_ratio:.0%}/{valid_ratio:.0%})"
-        LOG.warning(
-            "%s가 없어 %s로 분할 경계를 계산했습니다. 분할 스크립트가 meta.json을 만들면 "
-            "그 경계를 쓰도록 다시 실행하세요.",
-            meta_path,
-            source,
+    if not meta_path.exists():
+        raise FileNotFoundError(
+            f"{meta_path}가 없습니다. 분할 경계는 한 곳에서만 정하므로 먼저 "
+            "`uv run python -m scripts.build_splits`를 실행하세요."
         )
+    with meta_path.open("r", encoding="utf-8") as stream:
+        meta = SplitMeta.model_validate(json.load(stream))
+    train_end = pd.Timestamp(meta.train_end)
+    valid_end = pd.Timestamp(meta.valid_end)
+    if train_end.tzinfo is None:
+        train_end = train_end.tz_localize(tz)
+        valid_end = valid_end.tz_localize(tz)
     if not train_end < valid_end:
         raise ValueError(f"train_end({train_end})는 valid_end({valid_end})보다 앞이어야 합니다.")
-    return train_end, valid_end, source
+    return train_end, valid_end, str(meta_path)
 
 
 def attach_label(
@@ -233,26 +202,16 @@ def summarize(frame: pd.DataFrame) -> dict[str, Any]:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"))
-    parser.add_argument("--events", type=Path, default=None, help="기본: paths.events")
-    parser.add_argument("--splits-dir", type=Path, default=None, help="기본: paths.splits_dir")
-    parser.add_argument("--train-ratio", type=float, default=DEFAULT_TRAIN_RATIO)
-    parser.add_argument("--valid-ratio", type=float, default=DEFAULT_VALID_RATIO)
-    args = parser.parse_args()
-
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    paths = load_yaml(args.config)["paths"]
-    events_path = args.events or Path(paths["events"])
-    splits_dir = args.splits_dir or Path(paths.get("splits_dir", DEFAULT_SPLITS_DIR))
+    config = get_config()
+    events_path = get_path("events", config)
+    splits_dir = get_path("splits_dir", config)
     splits_dir.mkdir(parents=True, exist_ok=True)
 
     events = load_events(events_path)
     LOG.info("이벤트 로딩: %s (%s rows)", events_path, f"{len(events):,}")
 
-    train_end, valid_end, source = resolve_boundaries(
-        events, splits_dir, args.train_ratio, args.valid_ratio
-    )
+    train_end, valid_end, source = resolve_boundaries(splits_dir, events["timestamp"].dt.tz)
     LOG.info("분할 경계: train < %s <= valid < %s (출처: %s)", train_end, valid_end, source)
 
     samples = build_samples(events, train_end, valid_end)

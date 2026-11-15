@@ -1,27 +1,34 @@
+"""Build Two-Tower training data (TwoTowerSample) from purchase events.
+
+Run from the repository root (after scripts.build_splits):
+    uv run python -m scripts.generate_two_tower_data
+
+- 양성: 구매 이벤트 1건, 음성: configs/config.yaml의 data.negative_sampling.two_tower_ratio개
+- 분할 경계는 scripts.build_splits가 쓴 paths.splits_dir/meta.json(SplitMeta)을 읽는다.
+  이 스크립트는 경계를 정하지 않으므로 랭킹 데이터와 같은 경계를 쓴다.
+- 경로·시드·비율은 configs/에서만 읽는다.
+"""
+
 from __future__ import annotations
 
 import json
+import logging
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from src.common.config import get_config, get_path, get_simulator_config
+from src.common.seed import make_rng
 from src.contracts.schemas import SplitMeta
 
-# ============================================================
-# Configuration
-# ============================================================
+LOG = logging.getLogger("generate_two_tower_data")
 
-ROOT = Path(__file__).resolve().parents[1]
-EVENTS_PATH = ROOT / "data" / "processed" / "events.parquet"
-PRODUCTS_PATH = ROOT / "data" / "processed" / "products.parquet"
-OUTPUT_DIR = ROOT / "data" / "splits"
-
-SEED = 42
-NEGATIVE_RATIO = 4
+# parquet에 나눠 쓰는 행 수 (메모리 사용량만 바꾸고 결과에는 영향이 없다)
 WRITE_BATCH_ROWS = 100_000
 
 
@@ -30,14 +37,11 @@ WRITE_BATCH_ROWS = 100_000
 # ============================================================
 
 
-def to_seoul_naive_numpy(values: pd.Series) -> np.ndarray:
-    """Normalize timestamps to Asia/Seoul, then return timezone-naive datetime64[ns]."""
+def to_local_naive_numpy(values: pd.Series, tz: str) -> np.ndarray:
+    """Normalize timestamps to tz, then return timezone-naive datetime64[ns]."""
     values = pd.to_datetime(values)
 
-    if values.dt.tz is None:
-        values = values.dt.tz_localize("Asia/Seoul")
-    else:
-        values = values.dt.tz_convert("Asia/Seoul")
+    values = values.dt.tz_localize(tz) if values.dt.tz is None else values.dt.tz_convert(tz)
 
     return values.dt.tz_localize(None).to_numpy(dtype="datetime64[ns]")
 
@@ -92,44 +96,37 @@ def ranks_to_available_indices(
 
 
 # ============================================================
-# Split purchase events chronologically (8:1:1)
+# Split purchase events by the shared boundaries (meta.json)
 # ============================================================
 
 
-def chronological_split(purchases: pd.DataFrame):
-    """Split by timestamp boundaries. Equal timestamps stay in the same split."""
+def load_split_meta(splits_dir: Path) -> SplitMeta:
+    """scripts.build_splits가 쓴 meta.json을 읽는다. 없으면 직접 계산하지 않고 멈춘다."""
+    meta_path = splits_dir / "meta.json"
+    if not meta_path.exists():
+        raise FileNotFoundError(
+            f"{meta_path}가 없습니다. 분할 경계는 한 곳에서만 정하므로 먼저 "
+            "`uv run python -m scripts.build_splits`를 실행하세요."
+        )
+    with meta_path.open("r", encoding="utf-8") as stream:
+        return SplitMeta.model_validate(json.load(stream))
+
+
+def split_by_boundaries(
+    purchases: pd.DataFrame, train_end: pd.Timestamp, valid_end: pd.Timestamp
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """train: < train_end, valid: train_end ~ valid_end, test: >= valid_end (SplitMeta)."""
     ordered = purchases.sort_values(["timestamp", "event_id"], kind="stable").reset_index(drop=True)
-
-    n = len(ordered)
-    if n < 3:
-        raise ValueError(f"구매 이벤트가 너무 적습니다: {n}")
-
-    train_idx = max(1, min(n - 2, int(n * 0.8)))
-    valid_idx = max(train_idx + 1, min(n - 1, int(n * 0.9)))
-
-    timestamps = pd.DatetimeIndex(ordered["timestamp"])
-    train_end: pd.Timestamp = timestamps[train_idx]
-    valid_end: pd.Timestamp = timestamps[valid_idx]
-
-    # If the two boundaries collapse to the same timestamp, find the next
-    # strictly later timestamp so validation/test do not become empty.
-    unique_times = ordered["timestamp"].drop_duplicates().to_list()
-    if train_end == valid_end:
-        later = [t for t in unique_times if t > train_end]
-        if not later:
-            raise ValueError("서로 다른 시간 경계를 만들 수 없습니다.")
-        valid_end = later[0]
-
     train = ordered[ordered["timestamp"] < train_end].copy()
     valid = ordered[(ordered["timestamp"] >= train_end) & (ordered["timestamp"] < valid_end)].copy()
     test = ordered[ordered["timestamp"] >= valid_end].copy()
-
     if min(len(train), len(valid), len(test)) == 0:
         raise ValueError(
-            "시간순 분할 중 빈 구간이 생겼습니다. timestamp 분포와 중복 시각을 확인해 주세요."
+            "분할 경계로 나눈 구매 이벤트 중 빈 구간이 있습니다 "
+            f"(train {len(train):,}, valid {len(valid):,}, test {len(test):,}). "
+            "meta.json이 지금 events.parquet으로 만든 것인지 확인하세요."
         )
-
-    return train, valid, test, train_end, valid_end
+    return train, valid, test
 
 
 # ============================================================
@@ -145,8 +142,9 @@ def make_split(
     item_to_idx: dict[str, int],
     output_path: Path,
     rng: np.random.Generator,
-    negative_ratio: int = 4,
-):
+    negative_ratio: int,
+    tz: str,
+) -> dict[str, Any]:
     """
     For every purchase event, emit one positive and up to `negative_ratio`
     negatives.
@@ -170,7 +168,7 @@ def make_split(
     positives["item_idx"] = positives["product_id"].map(item_to_idx)
     missing = int(positives["item_idx"].isna().sum())
     if missing:
-        print(f"[{output_path.name}] 상품 테이블에 없는 Positive 제외: {missing:,}")
+        LOG.warning("[%s] 상품 테이블에 없는 Positive 제외: %s", output_path.name, f"{missing:,}")
         positives = positives.dropna(subset=["item_idx"]).copy()
 
     if positives.empty:
@@ -198,7 +196,7 @@ def make_split(
     shortfall_positive_count = 0
     no_candidate_positive_count = 0
 
-    def flush():
+    def flush() -> None:
         nonlocal writer
         if not batch_user:
             return
@@ -208,7 +206,7 @@ def make_split(
                 "user_id": np.concatenate(batch_user),
                 "product_id": np.concatenate(batch_product),
                 "label": np.concatenate(batch_label).astype(np.int8, copy=False),
-                "timestamp": pd.to_datetime(np.concatenate(batch_time)).tz_localize("Asia/Seoul"),
+                "timestamp": pd.to_datetime(np.concatenate(batch_time)).tz_localize(tz),
             }
         )
 
@@ -230,7 +228,7 @@ def make_split(
             row_indices = order[start:end]
 
             user_rows = positives.iloc[row_indices]
-            user_times = to_seoul_naive_numpy(user_rows["timestamp"])
+            user_times = to_local_naive_numpy(user_rows["timestamp"], tz)
             user_item_indices = user_rows["item_idx"].to_numpy(dtype=np.int32)
 
             # Each product is paired with this user's first purchase time.
@@ -301,10 +299,14 @@ def make_split(
             if user_number % 500 == 0 or user_number == total_users:
                 elapsed = time.perf_counter() - started
                 rate = (positive_count + negative_count) / elapsed if elapsed else 0
-                print(
-                    f"[{output_path.name}] 사용자 {user_number:,}/{total_users:,} | "
-                    f"Positive {positive_count:,} | Negative {negative_count:,} | "
-                    f"{rate:,.0f} rows/s"
+                LOG.info(
+                    "[%s] 사용자 %s/%s | Positive %s | Negative %s | %s rows/s",
+                    output_path.name,
+                    f"{user_number:,}",
+                    f"{total_users:,}",
+                    f"{positive_count:,}",
+                    f"{negative_count:,}",
+                    f"{rate:,.0f}",
                 )
     finally:
         flush()
@@ -312,14 +314,18 @@ def make_split(
             writer.close()
 
     elapsed = time.perf_counter() - started
-    print(f"\n[{output_path.name}] 완료")
-    print(f"Positive: {positive_count:,}")
-    print(f"Negative: {negative_count:,}")
-    print(f"최종 행 수: {positive_count + negative_count:,}")
-    print(f"Negative 부족 Positive: {shortfall_positive_count:,}")
-    print(f"후보가 하나도 없던 Positive: {no_candidate_positive_count:,}")
-    print(f"소요 시간: {elapsed:.2f}초")
-    print(f"저장: {output_path}")
+    LOG.info(
+        "[%s] 완료: Positive %s, Negative %s, 최종 %s행, Negative 부족 Positive %s, "
+        "후보 없는 Positive %s, %.2f초 → %s",
+        output_path.name,
+        f"{positive_count:,}",
+        f"{negative_count:,}",
+        f"{positive_count + negative_count:,}",
+        f"{shortfall_positive_count:,}",
+        f"{no_candidate_positive_count:,}",
+        elapsed,
+        output_path,
+    )
 
     return {
         "positive": positive_count,
@@ -331,7 +337,7 @@ def make_split(
     }
 
 
-def write_json_atomic(path: Path, payload: dict) -> None:
+def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     """임시 파일에 쓴 뒤 교체한다. 중간에 실패해도 깨진 JSON이 남지 않는다."""
     tmp = path.with_name(path.name + ".tmp")
     with tmp.open("w", encoding="utf-8") as f:
@@ -344,10 +350,26 @@ def write_json_atomic(path: Path, payload: dict) -> None:
 # ============================================================
 
 
-def main():
-    print("이벤트와 상품 데이터를 읽는 중...")
-    events = pd.read_parquet(EVENTS_PATH)
-    products = pd.read_parquet(PRODUCTS_PATH)
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    config = get_config()
+    tz = str(get_simulator_config()["date"]["timezone"])
+    negative_ratio = int(config["data"]["negative_sampling"]["two_tower_ratio"])
+    if negative_ratio < 1:
+        raise ValueError(
+            f"data.negative_sampling.two_tower_ratio는 1 이상이어야 합니다: {negative_ratio}"
+        )
+    events_path = get_path("events", config)
+    products_path = get_path("products", config)
+    output_dir = get_path("splits_dir", config)
+
+    split_meta = load_split_meta(output_dir)
+    train_end = pd.Timestamp(split_meta.train_end).tz_convert(tz)
+    valid_end = pd.Timestamp(split_meta.valid_end).tz_convert(tz)
+
+    LOG.info("이벤트와 상품 데이터를 읽는 중...")
+    events = pd.read_parquet(events_path)
+    products = pd.read_parquet(products_path)
 
     required_events = {"event_id", "user_id", "event_type", "product_id", "timestamp"}
     required_products = {"product_id", "registered_at"}
@@ -363,14 +385,14 @@ def main():
     products["registered_at"] = pd.to_datetime(products["registered_at"])
 
     if events["timestamp"].dt.tz is None:
-        events["timestamp"] = events["timestamp"].dt.tz_localize("Asia/Seoul")
+        events["timestamp"] = events["timestamp"].dt.tz_localize(tz)
     else:
-        events["timestamp"] = events["timestamp"].dt.tz_convert("Asia/Seoul")
+        events["timestamp"] = events["timestamp"].dt.tz_convert(tz)
 
     if products["registered_at"].dt.tz is None:
-        products["registered_at"] = products["registered_at"].dt.tz_localize("Asia/Seoul")
+        products["registered_at"] = products["registered_at"].dt.tz_localize(tz)
     else:
-        products["registered_at"] = products["registered_at"].dt.tz_convert("Asia/Seoul")
+        products["registered_at"] = products["registered_at"].dt.tz_convert(tz)
 
     purchases = (
         events.loc[
@@ -394,7 +416,7 @@ def main():
     )
 
     sorted_product_ids = product_info["product_id"].to_numpy()
-    sorted_registered_dates = to_seoul_naive_numpy(product_info["registered_at"])
+    sorted_registered_dates = to_local_naive_numpy(product_info["registered_at"], tz)
     item_to_idx = {product_id: idx for idx, product_id in enumerate(sorted_product_ids)}
 
     purchases = purchases[purchases["product_id"].isin(item_to_idx)].copy()
@@ -409,12 +431,12 @@ def main():
         first_purchase_at=("timestamp", "min")
     )
 
-    user_purchase_history = {}
+    user_purchase_history: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     for user_id, group in first_purchases.groupby("user_id", sort=False):
         group = group.sort_values("item_idx", kind="stable")
         user_purchase_history[str(user_id)] = (
             group["item_idx"].to_numpy(dtype=np.int32),
-            to_seoul_naive_numpy(group["first_purchase_at"]),
+            to_local_naive_numpy(group["first_purchase_at"], tz),
         )
     del mapped, first_purchases
 
@@ -425,68 +447,55 @@ def main():
         if len(history_items) > 1 and np.any(np.diff(history_items) <= 0):
             raise AssertionError(f"구매 이력 item_idx가 정렬/고유하지 않습니다: user_id={user_id}")
 
-    train, valid, test, train_end, valid_end = chronological_split(purchases)
+    train, valid, test = split_by_boundaries(purchases, train_end, valid_end)
 
-    print("\n===== 입력 요약 =====")
-    print(f"전체 이벤트: {len(events):,}")
-    print(f"Purchase 이벤트: {len(purchases):,}")
-    print(f"상품 수: {len(sorted_product_ids):,}")
-    print(f"구매 사용자 수: {len(user_purchase_history):,}")
-    print(f"Train Positive: {len(train):,}")
-    print(f"Valid Positive: {len(valid):,}")
-    print(f"Test Positive: {len(test):,}")
-    print(f"train_end: {train_end}")
-    print(f"valid_end: {valid_end}")
+    LOG.info(
+        "입력 요약: 전체 이벤트 %s, 구매 %s, 상품 %s, 구매 사용자 %s",
+        f"{len(events):,}",
+        f"{len(purchases):,}",
+        f"{len(sorted_product_ids):,}",
+        f"{len(user_purchase_history):,}",
+    )
+    LOG.info(
+        "분할(meta.json): train < %s <= valid < %s <= test | Positive train %s, valid %s, test %s",
+        train_end,
+        valid_end,
+        f"{len(train):,}",
+        f"{len(valid):,}",
+        f"{len(test):,}",
+    )
 
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
+    output_dir.mkdir(parents=True, exist_ok=True)
     summaries = {}
-    for name, frame, seed_offset in [
-        ("train", train, 0),
-        ("valid", valid, 1),
-        ("test", test, 2),
-    ]:
+    for name, frame in [("train", train), ("valid", valid), ("test", test)]:
         summaries[name] = make_split(
             positives=frame,
             sorted_product_ids=sorted_product_ids,
             sorted_registered_dates=sorted_registered_dates,
             user_purchase_history=user_purchase_history,
             item_to_idx=item_to_idx,
-            output_path=OUTPUT_DIR / f"two_tower_{name}.parquet",
-            rng=np.random.default_rng(SEED + seed_offset),
-            negative_ratio=NEGATIVE_RATIO,
+            output_path=output_dir / f"two_tower_{name}.parquet",
+            rng=make_rng(f"two_tower_negative:{name}"),
+            negative_ratio=negative_ratio,
+            tz=tz,
         )
 
-    # meta.json은 schemas.SplitMeta 계약(extra="forbid")만 담는다.
-    # 다른 스크립트(랭킹 데이터 등)가 이 파일로 같은 분할 경계를 읽는다.
-    # SplitMeta.n_* records the number of positive purchase events in each
-    # chronological partition, before negative sampling.
-    split_meta = SplitMeta(
-        seed=SEED,
-        train_end=train_end.to_pydatetime(),
-        valid_end=valid_end.to_pydatetime(),
-        n_train=int(len(train)),
-        n_valid=int(len(valid)),
-        n_test=int(len(test)),
-    )
-    write_json_atomic(OUTPUT_DIR / "meta.json", split_meta.model_dump(mode="json"))
-
-    # Two-Tower 전용 부가 정보는 별도 파일에 둔다.
+    # 분할 경계(meta.json)는 scripts.build_splits만 쓴다. 여기서는 Two-Tower 부가 정보만 쓴다.
     write_json_atomic(
-        OUTPUT_DIR / "two_tower_meta.json",
+        output_dir / "two_tower_meta.json",
         {
             "split_meta_file": "meta.json",
-            "negative_ratio": NEGATIVE_RATIO,
-            "split_unit": "purchase_event",
-            "split_method": "chronological_timestamp_8_1_1",
+            "train_end": train_end.isoformat(),
+            "valid_end": valid_end.isoformat(),
+            "negative_ratio": negative_ratio,
+            "split_unit": "event_timestamp (scripts.build_splits)",
             "negative_exclusion": "products_purchased_by_user_at_or_before_sample_timestamp",
             "negative_registration_rule": "registered_at <= positive_timestamp",
+            "positives": {"train": len(train), "valid": len(valid), "test": len(test)},
             "outputs": summaries,
         },
     )
-
-    print("\n모든 데이터셋 생성 완료!")
-    print(f"출력 디렉터리: {OUTPUT_DIR}")
+    LOG.info("모든 데이터셋 생성 완료: %s", output_dir)
 
 
 if __name__ == "__main__":
