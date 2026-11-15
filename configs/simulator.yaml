@@ -117,7 +117,7 @@ personas:
   impulse_buyer:
     ratio: 0.17
     behavior:
-      like_cat: ["샌들","단화","장갑","장난감","쿠션"]
+      like_cat: ["샌들","단화","장갑","장난감","티셔츠"]
       like_cat_score: 0.4
       new_product_score: 0.8
       cart_score: 0.3

@@ -42,8 +42,9 @@ import numpy as np
 import pandas as pd
 
 from src.common.config import get_config, get_path, get_simulator_config
-from src.common.seed import make_rng
+from src.common.seed import derive_seed, make_rng
 from src.contracts.schemas import Event, EventType, Persona, Product, User
+from src.simulator.catalog import load_catalog, preferences_fingerprint
 
 logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
@@ -144,7 +145,9 @@ class SyntheticUserSimulator:
         self.sim_config = (
             simulator_config if simulator_config is not None else get_simulator_config()
         )
-        self.rng = make_rng("simulator", int(self.config["seed"]))
+        self._base_seed = int(self.config["seed"])
+        # 사용자 생성 전용. 반응(respond 등)은 요청마다 _request_rng()으로 따로 만든다.
+        self.rng = make_rng("simulator", self._base_seed)
         self.timezone = ZoneInfo(self.sim_config.get("date", {}).get("timezone", "Asia/Seoul"))
         self.session_timeout = timedelta(
             minutes=int(self.sim_config.get("session_timeout_minutes", 30))
@@ -196,19 +199,12 @@ class SyntheticUserSimulator:
 
     # ------------------------------------------------------------------ setup
     def _load_products(self) -> list[Product]:
-        path = get_path("products", self.config)
-        if not path.exists():
-            raise FileNotFoundError(
-                f"상품 카탈로그가 없습니다: {path}. 전처리 결과를 "
-                "configs/config.yaml의 paths.products 위치에 저장하세요."
-            )
-        frame = pd.read_parquet(path)
-        required = set(Product.model_fields)
-        missing = required - set(frame.columns)
-        if missing:
-            raise ValueError(f"{path}에 Product 스키마 컬럼이 없습니다: {sorted(missing)}")
-        records = frame[list(Product.model_fields)].to_dict("records")
-        return [Product.model_validate(row) for row in records]
+        """paths.products를 배치와 같은 규칙(load_catalog)으로 읽는다.
+
+        sim_end 이후 등록 상품을 빼지 않으면 카탈로그의 분류 구성이 배치와 달라져,
+        같은 시드라도 사용자 선호가 달라진다.
+        """
+        return load_catalog(get_path("products", self.config), self.sim_end(), self.timezone)
 
     def _validate_config(self) -> None:
         scale = self.sim_config.get("scale", {})
@@ -607,12 +603,36 @@ class SyntheticUserSimulator:
         pref = self._preferences[user_id]
         return {"category_l1": pref["category_l1"], "category_l3": frozenset(pref["category_l3"])}
 
+    def preferences_fingerprint(self, n_users: int | None = None) -> str:
+        """사용자 선호(대분류·소분류)의 지문. 배치와 A/B 시뮬레이터가 같은지 비교할 때 쓴다.
+
+        n_users를 주면 앞에서부터 그 수만큼의 사용자만 쓴다. 사용자는 순서대로 만들어지므로
+        사용자 수가 다른 두 시뮬레이터도 앞부분은 같아야 한다.
+        """
+        user_ids = list(self._preferences)
+        if n_users is not None:
+            user_ids = user_ids[:n_users]
+        return preferences_fingerprint({uid: self._preferences[uid] for uid in user_ids})
+
     def max_response_span(self, n_items: int) -> timedelta:
         """respond()/respond_to_search()가 now 이후로 만들 수 있는 최대 시간 폭."""
         # 상품마다 view/cart/purchase 최대 3개, 각 간격 최대 reaction_max_interval초
         return timedelta(seconds=3 * max(0, int(n_items)) * self.reaction_max_interval)
 
     # ------------------------------------------------------------- internals
+    def _request_rng(
+        self, kind: str, user_id: str, now: datetime, items: Sequence[str] = (), extra: str = ""
+    ) -> np.random.Generator:
+        """요청 하나의 반응에 쓰는 난수 생성기.
+
+        (시드, 요청 종류, user_id, now, 상품 목록, 검색어)만으로 정해진다. 호출 이력(앞선 호출,
+        다른 사용자의 호출, 호출 순서)과 무관하므로 "같은 시드·같은 입력이면 같은 반응"이 성립하고,
+        A/B에서 두 군이 같은 목록을 받으면 같은 반응을 얻는다 (contracts/simulator.py).
+        event_id·session_id는 호출 순번으로 매기므로 호출 이력에 따라 달라질 수 있다.
+        """
+        key = "|".join([kind, user_id, now.isoformat(), extra, ",".join(items)])
+        return np.random.default_rng(derive_seed(f"simulator-request:{key}", self._base_seed))
+
     def _live_id(self, letter: str, counter: int) -> str:
         if counter > LIVE_COUNTER_MAX:
             raise RuntimeError(
@@ -723,6 +743,7 @@ class SyntheticUserSimulator:
         session_id: str,
         product_ids: Sequence[str],
         now: datetime,
+        rng: np.random.Generator,
         *,
         entry: str,
     ) -> list[Event]:
@@ -753,7 +774,7 @@ class SyntheticUserSimulator:
         def advance() -> datetime:
             nonlocal cursor
             cursor = cursor + timedelta(
-                seconds=int(self.rng.integers(1, self.reaction_max_interval + 1))
+                seconds=int(rng.integers(1, self.reaction_max_interval + 1))
             )
             return cursor
 
@@ -782,7 +803,7 @@ class SyntheticUserSimulator:
                 + price_scores["view"]
                 + position_term
             )
-            if self.rng.random() >= self._sigmoid(z_view):
+            if rng.random() >= self._sigmoid(z_view):
                 continue
             events.append(
                 self._make_event(
@@ -797,7 +818,7 @@ class SyntheticUserSimulator:
                 + price_scores["cart"]
                 + rm["cart_like_bonus"] * (liked + pref_l3)
             )
-            if self.rng.random() >= self._sigmoid(z_cart):
+            if rng.random() >= self._sigmoid(z_cart):
                 continue
             events.append(
                 self._make_event(
@@ -811,7 +832,7 @@ class SyntheticUserSimulator:
                 + behavior["pref_l3_purchase"] * pref_l3
                 + price_scores["purchase"]
             )
-            if self.rng.random() < self._sigmoid(z_purchase):
+            if rng.random() < self._sigmoid(z_purchase):
                 events.append(
                     self._make_event(
                         user.user_id,
@@ -851,7 +872,8 @@ class SyntheticUserSimulator:
                     position=position,
                 )
             )
-        events.extend(self._reactions(user, session_id, ids, now, entry="impression"))
+        rng = self._request_rng("respond", user_id, now, ids)
+        events.extend(self._reactions(user, session_id, ids, now, rng, entry="impression"))
         return events
 
     def respond_to_search(
@@ -865,7 +887,7 @@ class SyntheticUserSimulator:
     ) -> list[Event]:
         """SEARCH 이벤트 1건과 검색 결과에 대한 view/cart/purchase 반응을 반환한다.
 
-        search->view에는 transitions.search_to_view와 behavior.sv_ratio를 쓴다.
+        search->view에는 transitions.search_to_view를 기본값으로 쓴다.
         """
         user, now = self._check_request(user_id, now)
         ids = self._check_product_ids(result_ids, now)
@@ -873,7 +895,8 @@ class SyntheticUserSimulator:
         if new_session:
             self._last_session[user_id] = (session_id, now)
         events = [self._make_event(user_id, session_id, EventType.SEARCH, now, query=query)]
-        events.extend(self._reactions(user, session_id, ids, now, entry="search"))
+        rng = self._request_rng("search", user_id, now, ids, extra=query)
+        events.extend(self._reactions(user, session_id, ids, now, rng, entry="search"))
         return events
 
     def generate_search_event(
@@ -893,5 +916,6 @@ class SyntheticUserSimulator:
         _, now = self._check_request(user_id, now)
         session_id = self._next_session_id() if new_session else self._session_for(user_id, now)
         categories = sorted(self._preferences[user_id]["category_l3"])
-        query = str(self.rng.choice(categories)) if categories else "패션"
+        rng = self._request_rng("search_query", user_id, now)
+        query = str(rng.choice(categories)) if categories else "패션"
         return self._make_event(user_id, session_id, EventType.SEARCH, now, query=query)

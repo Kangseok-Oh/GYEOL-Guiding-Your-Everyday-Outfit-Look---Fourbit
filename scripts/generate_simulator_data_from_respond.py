@@ -36,6 +36,7 @@ import yaml
 from pydantic import BaseModel
 
 from src.contracts.schemas import Event, Product, User
+from src.simulator.catalog import catalog_fingerprint, load_catalog
 from src.simulator.generator import SyntheticUserSimulator, to_aware_datetime
 
 LOG = logging.getLogger("generate_simulator_data")
@@ -64,43 +65,6 @@ def to_local_naive64(value: Any, tz: ZoneInfo) -> np.datetime64:
 
 
 # -------------------------------------------------------------- products
-def load_products(path: Path, sim_end: datetime, tz: ZoneInfo) -> list[Product]:
-    """Load schema-valid products registered no later than sim_end."""
-    if not path.exists():
-        raise FileNotFoundError(f"상품 데이터가 없습니다: {path}")
-
-    frame = pd.read_parquet(path)
-    required = list(Product.model_fields)
-    missing = sorted(set(required) - set(frame.columns))
-    if missing:
-        raise ValueError(f"상품 데이터에 Product 컬럼이 없습니다: {missing}")
-    if "registered_at" not in required:
-        raise ValueError("Product 스키마에 registered_at 필드가 필요합니다.")
-
-    frame["registered_at"] = pd.to_datetime(frame["registered_at"])
-    if frame["registered_at"].dt.tz is None:
-        frame["registered_at"] = frame["registered_at"].dt.tz_localize(tz)
-    else:
-        frame["registered_at"] = frame["registered_at"].dt.tz_convert(tz)
-
-    n_before = len(frame)
-    frame = frame[
-        frame["registered_at"].notna() & (frame["registered_at"] <= pd.Timestamp(sim_end))
-    ].copy()
-    if len(frame) < n_before:
-        LOG.warning(
-            "등록일이 없거나 sim_end 이후인 상품 %s개를 제외했습니다.",
-            f"{n_before - len(frame):,}",
-        )
-    if frame.empty:
-        raise ValueError("시뮬레이션 기준일까지 등록된 상품이 없습니다.")
-
-    # 중복 product_id는 가장 먼저 등록된 행을 남긴다.
-    frame = frame.sort_values("registered_at", kind="stable")
-    frame = frame.drop_duplicates("product_id", keep="first")
-    return [Product.model_validate(row) for row in frame[required].to_dict("records")]
-
-
 def prepare_pool(products: list[Product], tz: ZoneInfo) -> Pool:
     if not products:
         return EMPTY_POOL
@@ -772,7 +736,8 @@ def main() -> None:
         )
 
     started = time.perf_counter()
-    products = load_products(products_path, sim_end, timezone)
+    # A/B 시뮬레이터(src/simulator/factory.py)와 같은 규칙으로 읽는다 (src/simulator/catalog.py)
+    products = load_catalog(products_path, sim_end, timezone)
     LOG.info("상품 로딩 완료: %s개", f"{len(products):,}")
 
     simulator = SyntheticUserSimulator(
@@ -833,6 +798,9 @@ def main() -> None:
             "events_file": str(events_path),
             # 배치는 E0000000001부터 순번. 실시간(live) ID는 E9...(23자리)라 겹치지 않는다.
             "id_namespace": "batch",
+            # A/B 시뮬레이터가 배치와 같은 사용자 선호·카탈로그인지 확인하는 지문 (factory.py)
+            "preferences_fingerprint": simulator.preferences_fingerprint(),
+            "catalog_fingerprint": catalog_fingerprint(simulator.products),
             **stats,
             "response_checks": response_checks,
         },
