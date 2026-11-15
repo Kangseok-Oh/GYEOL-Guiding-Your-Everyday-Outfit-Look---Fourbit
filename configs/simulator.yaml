@@ -1,25 +1,207 @@
-# 시뮬레이터 설정 (소유: A 데이터·평가). 코드 수정 없이 이 파일로 동작을 바꿀 수 있어야 한다 (명세).
-# 페르소나별 파라미터는 Retailrocket·H&M 실제 데이터로 보정해서 채운다. (TBD)
+# 시뮬레이터 설정 (소유: A 데이터·평가)
+# 동작 변경은 가능한 한 이 파일에서 관리한다.
+# 확률 보정값은 실제 Retailrocket·H&M 데이터로 검증하기 전의 초기 가정값이다.
+# 반응 확률은 로지스틱(점수) 방식이다: 확률 = sigmoid(기본 로짓 + 점수 합).
+# 점수는 확률에 곱하거나 percentage point를 더하는 값이 아니라 로짓에 더하는 값이며,
+# +0.7이 오즈 약 2배다 (아래 personas 주석의 환산표 참고). 결과는 항상 0~1 안이다.
 
-scale:                         # 사용자·로그 규모의 유일한 정의 위치. config.yaml에 중복 기재하지 않는다.
-  n_users: 10000               # (명세) 1만 명 이상
-  n_events: 1000000            # (명세) 100만 건 이상
-  new_item_ratio: null         # (TBD) 최근 7일 이내 등록 상품 비율
+date:
+  sim_date: "2019-11-01"       # 팀 합의 전 임시 기준 날짜
+  start_date: "2018-09-20"     # 서비스 시작일. 사용자 가입일은 start_date ~ sim_date 하루 전
+  timezone: "Asia/Seoul"       # 시간 진행 정책은 팀 합의 필요
 
-personas:                      # (명세) 최소 6종. ratio 합계 = 1.0
-  trendsetter:      { ratio: 0.17 }   # 트렌드세터
-  pragmatist:       { ratio: 0.17 }   # 실용주의자
-  value_seeker:     { ratio: 0.17 }   # 가성비추구
-  brand_loyal:      { ratio: 0.17 }   # 브랜드충성
-  impulse_buyer:    { ratio: 0.16 }   # 충동구매
-  careful_explorer: { ratio: 0.16 }   # 신중탐색
-  # 각 페르소나에 추가할 항목 (TBD):
-  #   preferred_categories, price_sensitivity, conversion_rate
+# 세션: 같은 사용자의 호출 간격이 이 시간 이내면 같은 세션으로 잇는다
+session_timeout_minutes: 30
+# 한 응답 안에서 view/cart/purchase 이벤트 사이 최대 간격(초)
+reaction_max_interval_seconds: 30
 
-event_types: [impression, search, view, cart, purchase]   # (명세 + 팀: impression)
+# 배치 로그 생성 (scripts.generate_simulator_data_from_respond)
+# 세션 하나에서 여러 번 호출해 세션 안의 클릭 순서가 생기게 한다.
+batch:
+  calls_per_session: {min: 1, max: 6}   # 세션 하나의 호출(추천 목록) 수
+  call_gap_minutes: {min: 1, max: 10}   # 직전 응답의 마지막 이벤트 뒤 다음 호출까지 (session_timeout_minutes보다 작게)
 
-transitions: null              # (TBD) impression → search → view → cart → purchase 전이 확률
+scale:
+  n_users: 10000
+  n_events: 1000000
+  new_item_window_days: 7
+  new_item_ratio: null         # 실제 상품 등록일 분포로 계산할 값
+
+# 고객 생성 설정
+customer:
+  age_group_distribution:
+    "10s": 0.10
+    "20s": 0.35
+    "30s": 0.30
+    "40s": 0.15
+    "50s+": 0.10
+
+  gender_distribution:
+    F: 0.50
+    M: 0.50
+
+  preferred_category_count:
+    min: 1
+    max: 3
+
+  # 나이대별 대분류 선택 확률.
+  # gender_apparel은 성별에 따라 여성복 또는 남성복으로 치환한다.
+  # 아래 category_l1 값은 실제 상품 데이터의 category_l1 값과 일치시켜야 한다.
+  age_category_weights:
+    "10s":
+      gender_apparel: 0.60
+      kidswear: 0
+      young_casual: 0.20
+      sports: 0.20
+    "20s":
+      gender_apparel: 0.50
+      kidswear: 0
+      young_casual: 0.30
+      sports: 0.20
+    "30s":
+      gender_apparel: 0.40
+      kidswear: 0.20
+      young_casual: 0.10
+      sports: 0.30
+    "40s":
+      gender_apparel: 0.40
+      kidswear: 0.30
+      young_casual: 0
+      sports: 0.30
+    "50s+":
+      gender_apparel: 0.50
+      kidswear: 0
+      young_casual: 0
+      sports: 0.50
+
+  category_l1_mapping:
+    gender_apparel:
+      F: "여성복"              # 실제 category_l1 값으로 확인 필요
+      M: "남성복"              # 실제 category_l1 값으로 확인 필요
+    young_casual: "영캐주얼"    # 실제 category_l1 값으로 확인 필요
+    sports: "스포츠웨어"           # 실제 category_l1 값으로 확인 필요
+    kidswear: "아동복"         # 실제 category_l1 값으로 확인 필요
+
+personas:
+  # schemas.Persona 6종. 비율 합계는 1.0.
+  #
+  # 반응 모델은 시그모이드. 단계별 확률 = sigmoid(점수), 점수 = 기본 로짓 + 아래 점수들의 합.
+  # 점수 환산표 (기본 확률 p에 점수를 더했을 때의 오즈 배수):
+  #   +0.4 ≈ 1.5배   +0.7 ≈ 2배   +1.1 ≈ 3배   +1.4 ≈ 4배
+  #   -0.4 ≈ 0.67배  -0.7 ≈ 0.5배 -1.1 ≈ 0.33배
+  #   예) 기본 view 0.17에 +0.7 → 약 0.29, +1.4 → 약 0.45
+  #
+  # behavior 키 (없으면 0):
+  #   like_cat           : 페르소나가 좋아하는 소분류 목록 (category_l3와 정확히 일치)
+  #   like_cat_score     : like_cat 상품의 view 점수
+  #   new_product_score  : 신상품(등록 new_item_window_days일 이내)의 view 점수
+  #   view_score / cart_score / purchase_score : 페르소나의 단계별 전체 보정
+  #   price.cheap_max    : 이 가격 이하면 cheap (0이면 미사용)
+  #   price.expensive_min: 이 가격 이상이면 expensive (0이면 미사용)
+  #   price.<view|cart|purchase>.<cheap|expensive> : 해당 단계에 더할 점수
+  #   pref_l3_score.<view|cart|purchase> : 사용자 선호 소분류(연령·성별 기반) 상품에만 더할 점수
+  #                        (response_model의 공통 선호 점수에 더해짐. brand_loyal처럼 선호 분류에
+  #                         유독 강하게 반응하는 페르소나용)
+  #   preferred_category_count: {min, max} 이 페르소나의 선호 소분류 개수 (없으면 customer 설정)
+  trendsetter:
+    ratio: 0.17
+    behavior:
+      like_cat: ["스웨터","상의","부츠","캡모자","가디건"]
+      like_cat_score: 0.4
+      new_product_score: 0.8
+
+  pragmatist:
+    ratio: 0.17
+    behavior:
+      like_cat: ["점프수트/플레이수트","숄더백","벨트","캡모자","가디건"]
+      like_cat_score: 0.8
+      new_product_score: 0.2
+
+  value_seeker:
+    ratio: 0.17
+    behavior:
+      like_cat: ["아웃도어 조끼","수영복 세트","운동화","가방","티셔츠"]
+      like_cat_score: 1.4
+      new_product_score: 0.2
+      price:
+        cheap_max: 25000
+        expensive_min: 40000
+        cart: {cheap: 0.5, expensive: -0.7}
+
+  impulse_buyer:
+    ratio: 0.17
+    behavior:
+      like_cat: ["샌들","단화","장갑","장난감","쿠션"]
+      like_cat_score: 0.4
+      new_product_score: 0.8
+      cart_score: 0.3
+      purchase_score: 0.3
+      price:
+        cheap_max: 20000
+        view: {cheap: 0.4}
+
+  careful_explorer:
+    ratio: 0.17
+    behavior:
+      like_cat: ["파자마 세트","귀걸이","선글라스","비치 랩","구두"]
+      like_cat_score: 0.8
+      new_product_score: 0.2
+      cart_score: -0.6              # 장바구니·구매를 아끼지만, 노출 대비 추천 구매율은 1% 이상 유지
+      purchase_score: -0.4
+
+  # 선호 소분류가 적고(1개), 그 분류에서는 잘 보고 잘 산다. 그 밖의 분류는 거의 보지도 사지도 않는다.
+  # 전체 점수(view/cart/purchase_score)를 크게 낮추고 선호 소분류 점수(pref_l3_score)로 되돌리는 방식.
+  # 검색어는 모든 페르소나에서 사용자 선호 소분류에서만 나오므로, 검색도 선호 분류에 집중된다.
+  brand_loyal:
+    ratio: 0.15
+    behavior:
+      like_cat: []                  # 고정 목록 대신 사용자 자신의 선호 소분류를 따른다
+      preferred_category_count: {min: 1, max: 1}
+      view_score: -2.0
+      cart_score: -1.0
+      purchase_score: -1.5
+      pref_l3_score:
+        view: 2.0
+        cart: 1.5
+        purchase: 1.8
+
+event_types:
+  - impression
+  - search
+  - view
+  - cart
+  - purchase
+
+# 기본 확률: 모든 점수가 0일 때의 단계별 확률. 내부에서 로짓으로 바꿔 점수의 시작값으로 쓴다.
+# impression과 search는 각각 view로 이어지는 경로로 취급한다.
+transitions:
+  impression_to_view: 0.17
+  search_to_view: 0.17
+  view_to_cart: 0.30
+  cart_to_purchase: 0.40
+  search_session_ratio: 0.3
+  like_cat_exposure: 0.3        # 노출 목록 중 페르소나 like_cat 상품 비율 (배치 생성용)
+  random_exposure: 0.3          # 노출 목록 중 카탈로그 전체 무작위 비율 (나머지 = 사용자 선호 카테고리)
+
+# 모든 페르소나에 공통인 점수 (페르소나마다 사용자 선호 효과가 달라지지 않게 여기서만 정한다)
+response_model:
+  user_pref_l1: 0.7             # 사용자 선호 대분류(연령·성별 기반) 상품의 view 점수 (선호 소분류는 이름 기준이라 다른 대분류의 같은 소분류와 차이를 내는 값)
+  user_pref_l3: 1.0             # 사용자 선호 소분류 상품의 view 점수 (대분류 점수에 더해짐)
+  cart_like_bonus: 0.3          # cart 점수 += 이 값 × ([페르소나 like_cat] + [사용자 선호 소분류])
+  position_eta: 0.5             # view 점수 -= position_eta × ln(노출 순위). impression만, 1위는 0
+
+# 생성 결과 확인 기준. 배치가 generation_meta.json에 결과를 기록하고 벗어나면 경고한다.
+# 데이터 검증 기준 (scripts.generate_simulator_data_from_respond, scripts.validate_data)
+checks:
+  max_persona_purchase_share: 0.40      # 한 페르소나가 추천 구매에서 차지하는 비중 상한
+  persona_purchase_rate_range: [0.01, 0.10]   # 페르소나별 노출 대비 추천 구매율 범위
+  ratio_tolerance: 0.02                 # 설정 비율과 실제의 허용 차이 (무작위 비율은 표본이 작으면 표본 오차 3배까지 넓힘)
+  min_lists_per_session: 2.0            # 세션당 추천 목록 수 평균 하한 (세션 모델 학습용)
+  max_low_view_session_share: 0.10      # 조회 1번 이하 세션 비율 상한
+  sample_rows: 2000                     # 스키마(pydantic) 샘플 검증 행 수
 
 realtime:
-  enabled: false               # 폐루프 실시간 모드
-  events_per_second: null      # (TBD)
+  enabled: false
+  events_per_second: null       # TBD: 부하/실시간 정책 팀 합의 필요
+  # 실시간 respond 호출에는 외부에서 기준 시각(current_time)을 전달하는 설계를 권장.
+  time_source: external         # 실제 시간 진행 방식은 팀 합의 후 확정
