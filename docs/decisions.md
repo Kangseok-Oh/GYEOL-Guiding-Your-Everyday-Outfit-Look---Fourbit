@@ -26,7 +26,7 @@
 
 | 주제 | 날짜 | 결정 | 이유 | 담당 |
 |---|---|---|---|---|
-| 상품 카탈로그 출처 | 2026-10-03 | 상품 카탈로그는 H&M Personalized Fashion Recommendations에서 5만 건 샘플링 | 실제 상품 이미지·메타 확보 | A |
+| 상품 카탈로그 출처 | 2026-10-03 | 상품 카탈로그는 H&M Personalized Fashion Recommendations에서 5만 건 샘플링 | 실제 상품 이미지·메타 확보 | A | -> 10만 건 샘플링으로 변경
 | 행동 로그·impression | 2026-10-03 | 행동 로그는 시뮬레이터로 생성하고 `impression` 이벤트를 추가 | Ranking 네거티브(노출 후 비클릭)와 CTR 정의에 필요 | A |
 | 한국어화 방식 | 2026-10-03 | 범주형 컬럼은 사전 매핑, `prod_name`·`detail_desc`만 1회 번역 후 결과 CSV 사용 | 한국어 쿼리 대응, 런타임 외부 API 호출 없음 | A |
 
