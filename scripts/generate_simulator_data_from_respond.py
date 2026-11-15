@@ -36,7 +36,7 @@ import yaml
 from pydantic import BaseModel
 
 from src.contracts.schemas import Event, Product, User
-from src.simulator.generator import to_aware_datetime,  SyntheticUserSimulator
+from src.simulator.generator import SyntheticUserSimulator, to_aware_datetime
 
 LOG = logging.getLogger("generate_simulator_data")
 
