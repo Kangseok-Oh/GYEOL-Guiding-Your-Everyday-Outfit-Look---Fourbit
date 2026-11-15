@@ -92,7 +92,9 @@ def test_build_saves_vectors_only_when_asked(
 ) -> None:
     from tests.test_search import FakeEmbedder
 
-    monkeypatch.setattr("src.search.build.ClipEmbedder.from_config", lambda cfg: FakeEmbedder())
+    monkeypatch.setattr(
+        "src.search.build.ClipEmbedder.from_config", lambda cfg, **kw: FakeEmbedder()
+    )
     config["search"]["index_type"] = "flat"
     build(config, tmp_path / "a")
     assert not (tmp_path / "a" / VECTORS_FILE).exists()
