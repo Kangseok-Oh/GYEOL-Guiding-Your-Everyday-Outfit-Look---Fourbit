@@ -65,7 +65,7 @@ def build(
     search = config["search"]
     vectors, n_images = build_product_vectors(
         products,
-        ClipEmbedder.from_config(config),
+        ClipEmbedder.from_config(config, cpu_precision="float32"),  # 상품 벡터는 float32로 고정
         image_root=get_path("data_dir", config),
         text_weight=float(search["product_text_weight"]),
         batch_size=int(search["image_batch_size"]),

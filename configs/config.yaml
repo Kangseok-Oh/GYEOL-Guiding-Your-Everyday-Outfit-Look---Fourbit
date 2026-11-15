@@ -40,6 +40,7 @@ search:
   pq_m: 64                     # (TBD) PQ 서브벡터 수. 임베딩 차원(768)의 약수
   image_batch_size: 32         # (명세 권장)
   text_max_length: 64          # (팀) SigLIP 텍스트 최대 토큰 수 (학습 설정과 같게)
+  cpu_precision: auto          # 쿼리 인코딩 연산 float32 | bfloat16 | auto (시작할 때 재서 빠른 쪽). 인덱스 빌드는 float32 고정
   product_text_weight: 0.5     # 상품 벡터 = 텍스트×w + 이미지×(1-w). valid에서 고름 (0.3~0.7 비교)
   hybrid_text_weight: 0.6      # 하이브리드 쿼리 = 텍스트×w + 이미지×(1-w). valid에서 고름 (0.3~0.9 비교)
   fusion:                      # (팀) decisions.md "검색 결합". 텍스트 쿼리는 BM25+CLIP을 RRF로 결합
