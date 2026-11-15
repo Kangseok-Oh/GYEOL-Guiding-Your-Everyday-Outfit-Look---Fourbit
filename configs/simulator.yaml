@@ -12,8 +12,7 @@ scale:
   n_events: 1000000
   new_item_window_days: 7
   new_item_ratio: null         # 실제 상품 등록일 분포로 계산할 값
-position_bias:
-  eta: 0.5   # 노출 순위 효과. 0이면 없음, 1.0이면 강함
+
 # 고객 생성 설정
 customer:
   age_group_distribution:
@@ -70,97 +69,88 @@ customer:
     kidswear: "아동복"         # 실제 category_l1 값으로 확인 필요
 
 personas:
-  # 현재 5종을 기준으로 비율 합계는 1.0.
-  # schemas.py에는 brand_loyal도 정의되어 있으므로 6종 사용 여부는 팀 확인 필요.
+  # schemas.Persona 6종. 비율 합계는 1.0.
+  #
+  # 반응 모델은 시그모이드. 단계별 확률 = sigmoid(점수), 점수 = 기본 로짓 + 아래 점수들의 합.
+  # 점수 환산표 (기본 확률 p에 점수를 더했을 때의 오즈 배수):
+  #   +0.4 ≈ 1.5배   +0.7 ≈ 2배   +1.1 ≈ 3배   +1.4 ≈ 4배
+  #   -0.4 ≈ 0.67배  -0.7 ≈ 0.5배 -1.1 ≈ 0.33배
+  #   예) 기본 view 0.17에 +0.7 → 약 0.29, +1.4 → 약 0.45
+  #
+  # behavior 키 (없으면 0):
+  #   like_cat           : 페르소나가 좋아하는 소분류 목록 (category_l3와 정확히 일치)
+  #   like_cat_score     : like_cat 상품의 view 점수
+  #   new_product_score  : 신상품(등록 new_item_window_days일 이내)의 view 점수
+  #   view_score / cart_score / purchase_score : 페르소나의 단계별 전체 보정
+  #   price.cheap_max    : 이 가격 이하면 cheap (0이면 미사용)
+  #   price.expensive_min: 이 가격 이상이면 expensive (0이면 미사용)
+  #   price.<view|cart|purchase>.<cheap|expensive> : 해당 단계에 더할 점수
+  #   pref_l3_score.<view|cart|purchase> : 사용자 선호 소분류(연령·성별 기반) 상품에만 더할 점수
+  #                        (response_model의 공통 선호 점수에 더해짐. brand_loyal처럼 선호 분류에
+  #                         유독 강하게 반응하는 페르소나용)
+  #   preferred_category_count: {min, max} 이 페르소나의 선호 소분류 개수 (없으면 customer 설정)
   trendsetter:
-    ratio: 0.20
+    ratio: 0.17
     behavior:
-      new_product_click: 1.8
-      no_like_click: 1.5
-      like_click: 1.8
       like_cat: ["스웨터","상의","부츠","캡모자","가디건"]
-      iv_ratio: 1.0
-      sv_ratio: 1.0
-      vc_ratio: 1.0
-      cp_ratio: 1.0
-      price:
-        ratio_apply: "none"
-        like: 0
-        like_ratio: 1.0
-        hate : 0
-        hate_ratio: 1.0
+      like_cat_score: 0.4
+      new_product_score: 0.8
 
   pragmatist:
-    ratio: 0.20
+    ratio: 0.17
     behavior:
-      new_product_click: 1.0
-      no_like_click: 0.3
-      like_click: 1.0
       like_cat: ["점프수트/플레이수트","숄더백","벨트","캡모자","가디건"]
-      iv_ratio: 1.0
-      sv_ratio: 1.0
-      vc_ratio: 1.0
-      cp_ratio: 1.0
-      price:
-        ratio_apply: "none"
-        like: 0
-        like_ratio: 1.0
-        hate : 0
-        hate_ratio: 1.0
+      like_cat_score: 0.8
+      new_product_score: 0.2
 
   value_seeker:
-    ratio: 0.20
+    ratio: 0.17
     behavior:
-      new_product_click: 1.0
-      no_like_click: 0.1
-      like_click: 1.8
       like_cat: ["아웃도어 조끼","수영복 세트","운동화","가방","티셔츠"]
-      iv_ratio: 1.5
-      sv_ratio: 1.5
-      vc_ratio: 1.5
-      cp_ratio: 1.0
+      like_cat_score: 1.4
+      new_product_score: 0.2
       price:
-        ratio_apply: [2]
-        like: 25000
-        like_ratio: 1.8
-        hate : 40000
-        hate_ratio: 0.5
+        cheap_max: 25000
+        expensive_min: 40000
+        cart: {cheap: 0.5, expensive: -0.7}
+
   impulse_buyer:
-    ratio: 0.20
+    ratio: 0.17
     behavior:
-      new_product_click: 1.8
-      no_like_click: 1.2
-      like_click: 1.6
-      like_cat: ["샌들","단화","장갑","장난감","원피스"]
-      iv_ratio: 1.0
-      sv_ratio: 1.0
-      vc_ratio: 1.3
-      cp_ratio: 1.6
+      like_cat: ["샌들","단화","장갑","장난감","쿠션"]
+      like_cat_score: 0.4
+      new_product_score: 0.8
+      cart_score: 0.3
+      purchase_score: 0.3
       price:
-        ratio_apply: [1,2,3]
-        like: 20000
-        like_ratio: 1.8
-        hate : 0
-        hate_ratio: 1.0
+        cheap_max: 20000
+        view: {cheap: 0.4}
 
   careful_explorer:
-    ratio: 0.20
+    ratio: 0.17
     behavior:
-      new_product_click: 1.0
-      no_like_click: 0.3
-      like_click: 1.7
       like_cat: ["파자마 세트","귀걸이","선글라스","비치 랩","구두"]
-      iv_ratio: 1.0
-      sv_ratio: 1.0
-      vc_ratio: 0.3
-      cp_ratio: 0.3
-      price:
-        ratio_apply: "none"
-        like: 0
-        like_ratio: 1.0
-        hate : 0
-        hate_ratio: 1.0
-     
+      like_cat_score: 0.8
+      new_product_score: 0.2
+      cart_score: -1.0
+      purchase_score: -1.0
+
+  # 선호 소분류가 적고(1개), 그 분류에서는 잘 보고 잘 산다. 그 밖의 분류는 거의 보지도 사지도 않는다.
+  # 전체 점수(view/cart/purchase_score)를 크게 낮추고 선호 소분류 점수(pref_l3_score)로 되돌리는 방식.
+  # 검색어는 모든 페르소나에서 사용자 선호 소분류에서만 나오므로, 검색도 선호 분류에 집중된다.
+  brand_loyal:
+    ratio: 0.15
+    behavior:
+      like_cat: []                  # 고정 목록 대신 사용자 자신의 선호 소분류를 따른다
+      preferred_category_count: {min: 1, max: 1}
+      view_score: -2.0
+      cart_score: -1.0
+      purchase_score: -1.5
+      pref_l3_score:
+        view: 2.0
+        cart: 1.5
+        purchase: 1.8
+
 event_types:
   - impression
   - search
@@ -168,18 +158,29 @@ event_types:
   - cart
   - purchase
 
-# 기본 전이 확률.
+# 기본 확률: 모든 점수가 0일 때의 단계별 확률. 내부에서 로짓으로 바꿔 점수의 시작값으로 쓴다.
 # impression과 search는 각각 view로 이어지는 경로로 취급한다.
 transitions:
-  impression_to_view: 0.20
-  search_to_view: 0.20
-  view_to_cart: 0.40
-  cart_to_purchase: 0.60
+  impression_to_view: 0.17
+  search_to_view: 0.17
+  view_to_cart: 0.30
+  cart_to_purchase: 0.40
   search_session_ratio: 0.3
-  like_click: 1.5
-  like_cat_exposure: 0.3 # 배치 생성 목록에 like_cat 상품을 섞을 확률
-  random_exposure: 0.3 # 배치 생성 목록을 카탈로그 전체에서 무작위로 고를 확률
-  
+  like_cat_exposure: 0.3        # 노출 목록 중 페르소나 like_cat 상품 비율 (배치 생성용)
+  random_exposure: 0.3          # 노출 목록 중 카탈로그 전체 무작위 비율 (나머지 = 사용자 선호 카테고리)
+
+# 모든 페르소나에 공통인 점수 (페르소나마다 사용자 선호 효과가 달라지지 않게 여기서만 정한다)
+response_model:
+  user_pref_l1: 0.3             # 사용자 선호 대분류(연령·성별 기반) 상품의 view 점수
+  user_pref_l3: 1.0             # 사용자 선호 소분류 상품의 view 점수 (대분류 점수에 더해짐)
+  cart_like_bonus: 0.3          # cart 점수 += 이 값 × ([페르소나 like_cat] + [사용자 선호 소분류])
+  position_eta: 0.5             # view 점수 -= position_eta × ln(노출 순위). impression만, 1위는 0
+
+# 생성 결과 확인 기준. 배치가 generation_meta.json에 결과를 기록하고 벗어나면 경고한다.
+checks:
+  max_persona_purchase_share: 0.40      # 한 페르소나가 전체 구매에서 차지하는 비중 상한
+  persona_purchase_rate_range: [0.01, 0.10]   # 페르소나별 노출 대비 구매율 범위
+
 realtime:
   enabled: false
   events_per_second: null       # TBD: 부하/실시간 정책 팀 합의 필요

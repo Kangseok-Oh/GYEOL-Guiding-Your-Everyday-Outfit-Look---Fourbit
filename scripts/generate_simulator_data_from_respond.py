@@ -36,7 +36,7 @@ import yaml
 from pydantic import BaseModel
 
 from src.contracts.schemas import Event, Product, User
-from src.simulator.generator import SyntheticUserSimulator, to_aware_datetime
+from src.simulator.generator import to_aware_datetime,  SyntheticUserSimulator
 
 LOG = logging.getLogger("generate_simulator_data")
 
@@ -520,6 +520,100 @@ def new_item_ratio(simulator: SyntheticUserSimulator, sim_end: datetime) -> floa
     return float(sum(is_new) / len(is_new))
 
 
+def compute_response_checks(
+    events_path: Path,
+    simulator: SyntheticUserSimulator,
+    thresholds: dict[str, Any],
+) -> dict[str, Any]:
+    """생성 결과가 의도한 반응 구조를 따르는지 요약하고, 기준을 벗어나면 경고한다.
+
+    - 페르소나별 노출 대비 구매율과 전체 구매 중 비중
+    - 사용자 선호 소분류/대분류 상품 vs 그 외 상품의 노출 대비 조회율 (선호 쪽이 높아야 함)
+    기준은 simulator.yaml의 checks (max_persona_purchase_share, persona_purchase_rate_range).
+    """
+    frame = pq.read_table(
+        events_path, columns=["user_id", "session_id", "event_type", "product_id"]
+    ).to_pandas()
+    persona = {u.user_id: u.persona.value for u in simulator.users}
+    preference = {u.user_id: simulator.preferences(u.user_id) for u in simulator.users}
+    product_l1 = {p.product_id: p.category_l1 for p in simulator.products}
+    product_l3 = {p.product_id: p.category_l3 for p in simulator.products}
+    frame["persona"] = frame["user_id"].map(persona)
+
+    impressions = frame[frame["event_type"] == "impression"].copy()
+    purchases = frame[frame["event_type"] == "purchase"]
+    impressions_by_persona = impressions.groupby("persona").size()
+    purchases_by_persona = purchases.groupby("persona").size()
+    total_purchases = int(purchases_by_persona.sum())
+    purchase_rate = {
+        str(name): round(float(purchases_by_persona.get(name, 0) / count), 4)
+        for name, count in impressions_by_persona.items()
+    }
+    purchase_share = {
+        str(name): round(float(purchases_by_persona.get(name, 0) / total_purchases), 4)
+        if total_purchases
+        else 0.0
+        for name in impressions_by_persona.index
+    }
+
+    # 노출 뒤 같은 세션에서 같은 상품을 조회했는지 (모니터링용 근사)
+    views = frame[frame["event_type"] == "view"]
+    viewed = set(zip(views["session_id"], views["product_id"], strict=True))
+    impressions["viewed"] = [
+        (s, p) in viewed
+        for s, p in zip(impressions["session_id"], impressions["product_id"], strict=True)
+    ]
+    impressions["pref_l3"] = [
+        product_l3[p] in preference[u]["category_l3"]
+        for u, p in zip(impressions["user_id"], impressions["product_id"], strict=True)
+    ]
+    impressions["pref_l1"] = [
+        product_l1[p] == preference[u]["category_l1"]
+        for u, p in zip(impressions["user_id"], impressions["product_id"], strict=True)
+    ]
+
+    def view_rate(mask: pd.Series) -> float:
+        return round(float(impressions.loc[mask, "viewed"].mean()), 4) if mask.any() else 0.0
+
+    result: dict[str, Any] = {
+        "purchase_rate_by_persona": purchase_rate,
+        "purchase_share_by_persona": purchase_share,
+        "overall_purchase_rate": round(total_purchases / max(1, len(impressions)), 4),
+        "view_rate_user_pref_l3": {
+            "preferred": view_rate(impressions["pref_l3"]),
+            "other": view_rate(~impressions["pref_l3"]),
+        },
+        "view_rate_user_pref_l1": {
+            "preferred": view_rate(impressions["pref_l1"]),
+            "other": view_rate(~impressions["pref_l1"]),
+        },
+    }
+
+    warnings: list[str] = []
+    max_share = thresholds.get("max_persona_purchase_share")
+    if max_share is not None:
+        over = {k: v for k, v in purchase_share.items() if v > float(max_share)}
+        if over:
+            warnings.append(f"구매 비중이 {max_share:.0%}를 넘는 페르소나: {over}")
+    rate_range = thresholds.get("persona_purchase_rate_range")
+    if rate_range is not None:
+        low, high = (float(x) for x in rate_range)
+        out_of_range = {k: v for k, v in purchase_rate.items() if not low <= v <= high}
+        if out_of_range:
+            warnings.append(
+                f"노출 대비 구매율이 {low:.0%}~{high:.0%} 밖인 페르소나: {out_of_range}"
+            )
+    for level in ("l3", "l1"):
+        rates = result[f"view_rate_user_pref_{level}"]
+        if rates["preferred"] <= rates["other"]:
+            warnings.append(f"사용자 선호 {level} 상품 조회율이 그 외보다 높지 않습니다: {rates}")
+    for message in warnings:
+        LOG.warning("[반응 확인] %s", message)
+    result["warnings"] = warnings
+    result["thresholds"] = thresholds
+    return result
+
+
 def write_generation_meta(path: Path, meta: dict[str, Any]) -> None:
     """generation_meta.json을 임시 파일에 쓴 뒤 교체한다."""
     tmp = path.with_name(path.name + ".tmp")
@@ -713,6 +807,9 @@ def main() -> None:
         recommendation_k=args.recommendation_k,
     )
 
+    response_checks = compute_response_checks(
+        events_path, simulator, sim_config.get("checks") or {}
+    )
     meta_path = events_path.parent / "generation_meta.json"
     write_generation_meta(
         meta_path,
@@ -729,14 +826,15 @@ def main() -> None:
             "new_item_ratio_at_sim_date": new_item_ratio(simulator, sim_end),
             "like_cat_exposure": simulator.transitions["like_cat_exposure"],
             "random_exposure": simulator.transitions["random_exposure"],
-            "position_bias_eta": simulator.position_eta,
-            "preferred_l1_click": simulator.transitions["like_click"],
+            "transitions": simulator.transitions,
+            "response_model": simulator.response_model,
             "search_session_ratio": simulator.transitions["search_session_ratio"],
             "users_file": str(users_path),
             "events_file": str(events_path),
             # 배치는 E0000000001부터 순번. 실시간(live) ID는 E9...(23자리)라 겹치지 않는다.
             "id_namespace": "batch",
             **stats,
+            "response_checks": response_checks,
         },
     )
     LOG.info("메타 저장 완료: %s", meta_path)

@@ -4,21 +4,28 @@ The simulator owns generated User rows, private preference profiles, session sta
 and deterministic Event IDs. Product/User/Event field definitions remain owned by
 ``src.contracts.schemas``.
 
-Persona behavior (configs/simulator.yaml ``personas.*.behavior``):
-    like_cat               : 페르소나가 좋아하는 소분류 목록 (category_l3 값과 정확히 일치).
-                             배치 생성기가 transitions.like_cat_exposure 확률로 노출 후보에 섞는다.
-    like_click / no_like_click : like_cat 상품 / 그 외 상품의 view 확률 배수
+반응 모델 (로지스틱): 각 단계의 확률 = sigmoid(점수), 점수 = 기본 로짓 + 효과 점수의 합.
+곱한 뒤 1에서 자르는 단계가 없어 어떤 값을 넣어도 0~1 안이고, 한 효과가 다른 효과를 지우지 않는다.
+점수 +0.7 ≈ 오즈 2배, -0.7 ≈ 오즈 1/2배.
 
-transitions.like_click : 사용자 선호 대분류(연령·성별로 정한 category_l1) 상품의 view 배수.
-                         like_click/no_like_click과 함께 곱한다.
-position_bias.eta      : 노출 순위 효과. impression->view에 (1/position)^eta를 목록 평균 1로
-                         정규화해 곱한다 (위쪽일수록 높음, 평균 클릭률 유지). 0이면 효과 없음.
-    new_product_click      : now 기준 등록 new_item_window_days일 이내 상품의 view 배수
-    iv/sv/vc/cp_ratio      : impression->view / search->view / view->cart / cart->purchase 배수
-    price.ratio_apply      : 가격 배수 적용 단계. 1=view, 2=cart, 3=purchase
-                             ("iv_ratio" 등 이름도 허용, "none"이면 미적용)
-    price.like/like_ratio  : price <= like 이면 like_ratio 곱함 (0이면 미사용)
-    price.hate/hate_ratio  : price >= hate 이면 hate_ratio 곱함 (0이면 미사용)
+    view     z = logit(transitions.impression_to_view | search_to_view)
+                 + like_cat_score·[페르소나 like_cat] + response_model.user_pref_l1·[선호 대분류]
+                 + response_model.user_pref_l3·[선호 소분류] + new_product_score·[신상품]
+                 + view_score + price.view - response_model.position_eta·ln(position)
+                 (position 항은 impression 경로만)
+    cart     z = logit(transitions.view_to_cart) + cart_score + pref_l3_score.cart·[선호 소분류]
+                 + price.cart
+                 + response_model.cart_like_bonus·([페르소나 like_cat] + [선호 소분류])
+    purchase z = logit(transitions.cart_to_purchase) + purchase_score
+                 + pref_l3_score.purchase·[선호 소분류] + price.purchase
+
+사용자 선호 항(response_model.*)은 모든 페르소나에 같고, 페르소나는 behavior의 자기 항만 바꾼다.
+behavior.pref_l3_score는 "사용자 선호 소분류에 유독 강하게 반응하는" 페르소나(brand_loyal 등)를
+위한 추가 항이며, 공통 항에 더해진다. behavior.preferred_category_count로 그 페르소나의 선호
+소분류 개수를 customer 설정과 다르게 정할 수 있다.
+선호 대분류/소분류는 연령·성별로 정한 사용자 선호(_make_preferences)이다.
+price: price <= price.cheap_max 이면 cheap 점수, price >= price.expensive_min 이면 expensive 점수
+       (0이면 그 조건 미사용).
 """
 
 from __future__ import annotations
@@ -41,11 +48,22 @@ from src.contracts.schemas import Event, EventType, Persona, Product, User
 logger = logging.getLogger(__name__)
 KST = ZoneInfo("Asia/Seoul")
 
-# price.ratio_apply 단계 번호 -> 적용할 배수 키
-PRICE_STEP_KEYS = {1: "iv_ratio", 2: "vc_ratio", 3: "cp_ratio"}
 # 반응 이벤트(view/cart/purchase) 사이 최대 간격 기본값(초)
 DEFAULT_REACTION_MAX_INTERVAL_SECONDS = 30
-STAGE_RATIO_KEYS = ("iv_ratio", "sv_ratio", "vc_ratio", "cp_ratio")
+REACTION_STAGES = ("view", "cart", "purchase")
+# 곱셈 방식에서 쓰던 behavior 키. 남아 있으면 조용히 무시하지 않고 설정 오류로 알린다.
+LEGACY_BEHAVIOR_KEYS = (
+    "like_click",
+    "no_like_click",
+    "new_product_click",
+    "iv_ratio",
+    "sv_ratio",
+    "vc_ratio",
+    "cp_ratio",
+)
+LEGACY_PRICE_KEYS = ("ratio_apply", "like", "like_ratio", "hate", "hate_ratio")
+# 로짓 계산 시 확률을 이 범위로 제한 (0/1이면 로짓이 무한대)
+PROBABILITY_EPS = 1e-6
 # transitions.like_cat_exposure가 없을 때 (이전 transitions.like_click 값)
 DEFAULT_LIKE_CAT_EXPOSURE = 0.5
 # transitions.random_exposure가 없을 때 (카탈로그 전체 무작위 노출 비율)
@@ -163,7 +181,15 @@ class SyntheticUserSimulator:
         self.new_item_window = timedelta(
             days=int(self.sim_config["scale"].get("new_item_window_days", 7))
         )
-        self.position_eta = self._parse_position_bias()
+        self.response_model = self._parse_response_model()
+        self.position_eta = self.response_model["position_eta"]
+        # 각 단계 점수의 시작값 (모든 효과가 0일 때의 확률 = transitions 값)
+        self.base_logits = {
+            "impression_view": self._logit(self.transitions["impression_to_view"]),
+            "search_view": self._logit(self.transitions["search_to_view"]),
+            "cart": self._logit(self.transitions["view_to_cart"]),
+            "purchase": self._logit(self.transitions["cart_to_purchase"]),
+        }
         self.behaviors = self._parse_behaviors()
         self.like_products, self._liked_ids = self._build_like_index()
         self._create_users()
@@ -258,41 +284,56 @@ class SyntheticUserSimulator:
                 sorted(self.by_l1),
             )
 
-    def _parse_position_bias(self) -> float:
-        """position_bias.eta: 노출 순위 효과의 세기. 0이면 순위 효과 없음."""
-        cfg = self.sim_config.get("position_bias")
-        if cfg is None:
-            logger.warning("position_bias 설정이 없어 노출 순위 효과를 적용하지 않습니다 (eta=0).")
-            return 0.0
-        return self._check_multiplier((cfg or {}).get("eta", 0.0), "position_bias.eta")
+    def _parse_response_model(self) -> dict[str, float]:
+        """response_model: 모든 페르소나에 공통인 사용자 선호·순위 점수."""
+        if "position_bias" in self.sim_config:
+            raise SimulatorConfigError(
+                "position_bias는 더 이상 쓰지 않습니다. response_model.position_eta로 옮기세요."
+            )
+        cfg = self.sim_config.get("response_model")
+        if not isinstance(cfg, dict):
+            raise SimulatorConfigError(
+                "response_model 설정이 필요합니다 "
+                "(user_pref_l1, user_pref_l3, cart_like_bonus, position_eta)."
+            )
+        out = {
+            "user_pref_l1": self._check_score(
+                cfg.get("user_pref_l1", 0.0), "response_model.user_pref_l1"
+            ),
+            "user_pref_l3": self._check_score(
+                cfg.get("user_pref_l3", 0.0), "response_model.user_pref_l3"
+            ),
+            "cart_like_bonus": self._check_score(
+                cfg.get("cart_like_bonus", 0.0), "response_model.cart_like_bonus"
+            ),
+            "position_eta": self._check_score(
+                cfg.get("position_eta", 0.0), "response_model.position_eta"
+            ),
+        }
+        if out["position_eta"] < 0:
+            raise SimulatorConfigError("response_model.position_eta는 0 이상이어야 합니다.")
+        return out
 
-    def position_multipliers(self, n_items: int) -> list[float]:
-        """노출 목록 길이 n_items에 대한 순위별 view 확률 배수.
-
-        (1/position)^eta를 목록 평균이 1이 되게 나눈다. 위쪽일수록 크고,
-        목록 전체의 평균 클릭률은 순위 효과가 없을 때와 같게 유지된다.
-        """
-        if n_items <= 0:
-            return []
-        raw = [(1.0 / position) ** self.position_eta for position in range(1, n_items + 1)]
-        mean = sum(raw) / len(raw)
-        return [value / mean for value in raw]
+    def position_scores(self, n_items: int) -> list[float]:
+        """노출 순위별 view 점수 보정: -position_eta·ln(position). 1위는 0."""
+        return [-self.position_eta * float(np.log(position)) for position in range(1, n_items + 1)]
 
     def _parse_transitions(self) -> dict[str, float]:
         raw = self.sim_config["transitions"]
         out: dict[str, float] = {}
         for key in ("impression_to_view", "search_to_view", "view_to_cart", "cart_to_purchase"):
             out[key] = self._check_probability(raw[key], f"transitions.{key}")
-        # 사용자 선호 대분류(연령·성별 기반) 상품의 view 확률 배수
-        out["like_click"] = self._check_multiplier(
-            raw.get("like_click", 1.0), "transitions.like_click"
-        )
+        if "like_click" in raw:
+            raise SimulatorConfigError(
+                "transitions.like_click은 더 이상 쓰지 않습니다 "
+                "(페르소나 behavior.like_click과 이름이 겹쳐 혼동). "
+                "사용자 선호 대분류 효과는 response_model.user_pref_l1로 옮기세요."
+            )
         # 배치 생성기가 추천 후보에 페르소나 like_cat 상품을 섞는 확률
         raw_exposure = raw.get("like_cat_exposure")
         if raw_exposure is None:
             logger.warning(
-                "transitions.like_cat_exposure가 없어 기본값 %s를 사용합니다 "
-                "(transitions.like_click은 이제 선호 대분류 클릭 배수입니다).",
+                "transitions.like_cat_exposure가 없어 기본값 %s를 사용합니다.",
                 DEFAULT_LIKE_CAT_EXPOSURE,
             )
             raw_exposure = DEFAULT_LIKE_CAT_EXPOSURE
@@ -319,14 +360,28 @@ class SyntheticUserSimulator:
         return out
 
     @staticmethod
-    def _check_multiplier(value: Any, name: str) -> float:
+    def _check_score(value: Any, name: str) -> float:
+        """로지스틱 점수 항: 유한한 실수 (음수 허용)."""
         try:
-            multiplier = float(value)
+            score = float(value)
         except (TypeError, ValueError) as exc:
             raise SimulatorConfigError(f"{name} 값이 숫자가 아닙니다: {value!r}") from exc
-        if not np.isfinite(multiplier) or multiplier < 0:
-            raise SimulatorConfigError(f"{name}은(는) 0 이상이어야 합니다: {multiplier}")
-        return multiplier
+        if not np.isfinite(score):
+            raise SimulatorConfigError(f"{name}은(는) 유한한 값이어야 합니다: {score}")
+        return score
+
+    @staticmethod
+    def _logit(probability: float) -> float:
+        p = min(1.0 - PROBABILITY_EPS, max(PROBABILITY_EPS, float(probability)))
+        return float(np.log(p / (1.0 - p)))
+
+    @staticmethod
+    def _sigmoid(score: float) -> float:
+        # 큰 음수에서 exp 오버플로를 피하는 형태
+        if score >= 0:
+            return 1.0 / (1.0 + float(np.exp(-score)))
+        e = float(np.exp(score))
+        return e / (1.0 + e)
 
     @staticmethod
     def _check_probability(value: Any, name: str) -> float:
@@ -338,57 +393,87 @@ class SyntheticUserSimulator:
             raise SimulatorConfigError(f"{name}은(는) 0~1이어야 합니다: {prob}")
         return prob
 
-    @staticmethod
-    def _parse_ratio_apply(value: Any, persona: str) -> frozenset[str]:
-        if value is None:
-            return frozenset()
-        if isinstance(value, str) and value.strip().lower() in ("none", ""):
-            return frozenset()
-        items = value if isinstance(value, (list, tuple, set)) else [value]
-        keys: set[str] = set()
-        for item in items:
-            text = str(item).strip()
-            if text in STAGE_RATIO_KEYS:
-                keys.add(text)
-                continue
-            try:
-                step = int(text)
-            except ValueError as exc:
-                raise SimulatorConfigError(
-                    f"{persona}.price.ratio_apply 값을 해석할 수 없습니다: {item!r}"
-                ) from exc
-            if step not in PRICE_STEP_KEYS:
-                raise SimulatorConfigError(
-                    f"{persona}.price.ratio_apply는 1(view), 2(cart), 3(purchase)만 "
-                    f"허용됩니다: {item!r}"
-                )
-            keys.add(PRICE_STEP_KEYS[step])
-        return frozenset(keys)
-
     def _parse_behaviors(self) -> dict[str, dict[str, Any]]:
         out: dict[str, dict[str, Any]] = {}
         for name, persona_cfg in self.sim_config["personas"].items():
             behavior = (persona_cfg or {}).get("behavior") or {}
             price = behavior.get("price") or {}
-            parsed = {
+            legacy = [k for k in LEGACY_BEHAVIOR_KEYS if k in behavior]
+            legacy += [f"price.{k}" for k in LEGACY_PRICE_KEYS if k in price]
+            if legacy:
+                raise SimulatorConfigError(
+                    f"personas.{name}.behavior에 곱셈 방식 키가 남아 있습니다: {legacy}. "
+                    "로지스틱 점수 키(like_cat_score, new_product_score, view_score, "
+                    "cart_score, purchase_score, price.cheap_max/expensive_min/view/cart/purchase)"
+                    "로 바꾸세요."
+                )
+            prefix = f"personas.{name}.behavior"
+            parsed: dict[str, Any] = {
                 "like_cat": frozenset(str(c).strip() for c in (behavior.get("like_cat") or [])),
-                "like_click": float(behavior.get("like_click", 1.0)),
-                "no_like_click": float(behavior.get("no_like_click", 1.0)),
-                "new_product_click": float(behavior.get("new_product_click", 1.0)),
-                **{key: float(behavior.get(key, 1.0)) for key in STAGE_RATIO_KEYS},
-                "price_apply": self._parse_ratio_apply(price.get("ratio_apply"), name),
-                "price_like": float(price.get("like") or 0),
-                "price_like_ratio": float(price.get("like_ratio", 1.0)),
-                "price_hate": float(price.get("hate") or 0),
-                "price_hate_ratio": float(price.get("hate_ratio", 1.0)),
+                "like_cat_score": self._check_score(
+                    behavior.get("like_cat_score", 0.0), f"{prefix}.like_cat_score"
+                ),
+                "new_product_score": self._check_score(
+                    behavior.get("new_product_score", 0.0), f"{prefix}.new_product_score"
+                ),
             }
-            for key, value in parsed.items():
-                if isinstance(value, float) and (not np.isfinite(value) or value < 0):
+            for stage in REACTION_STAGES:
+                parsed[f"{stage}_score"] = self._check_score(
+                    behavior.get(f"{stage}_score", 0.0), f"{prefix}.{stage}_score"
+                )
+            # 사용자 선호 소분류 상품에만 더하는 페르소나 점수 (예: brand_loyal)
+            pref_l3_cfg = behavior.get("pref_l3_score") or {}
+            if not isinstance(pref_l3_cfg, dict):
+                raise SimulatorConfigError(
+                    f"{prefix}.pref_l3_score는 {{view, cart, purchase}} 형태여야 합니다."
+                )
+            for stage in REACTION_STAGES:
+                parsed[f"pref_l3_{stage}"] = self._check_score(
+                    pref_l3_cfg.get(stage, 0.0), f"{prefix}.pref_l3_score.{stage}"
+                )
+            parsed["preferred_category_count"] = self._parse_count_override(
+                behavior.get("preferred_category_count"), f"{prefix}.preferred_category_count"
+            )
+            cheap_max = self._check_score(
+                price.get("cheap_max", 0) or 0, f"{prefix}.price.cheap_max"
+            )
+            expensive_min = self._check_score(
+                price.get("expensive_min", 0) or 0, f"{prefix}.price.expensive_min"
+            )
+            if cheap_max < 0 or expensive_min < 0:
+                raise SimulatorConfigError(f"{prefix}.price의 기준 가격은 0 이상이어야 합니다.")
+            if cheap_max > 0 and expensive_min > 0 and cheap_max >= expensive_min:
+                raise SimulatorConfigError(
+                    f"{prefix}.price.cheap_max({cheap_max})는 expensive_min({expensive_min})보다 "
+                    "작아야 합니다."
+                )
+            parsed["price_cheap_max"] = cheap_max
+            parsed["price_expensive_min"] = expensive_min
+            for stage in REACTION_STAGES:
+                stage_cfg = price.get(stage) or {}
+                if not isinstance(stage_cfg, dict):
                     raise SimulatorConfigError(
-                        f"personas.{name}.behavior.{key}는 0 이상의 유한한 값이어야 합니다: {value}"
+                        f"{prefix}.price.{stage}는 "
+                        "{cheap: 점수, expensive: 점수} 형태여야 합니다."
+                    )
+                for level in ("cheap", "expensive"):
+                    parsed[f"price_{stage}_{level}"] = self._check_score(
+                        stage_cfg.get(level, 0.0), f"{prefix}.price.{stage}.{level}"
                     )
             out[name] = parsed
         return out
+
+    @staticmethod
+    def _parse_count_override(value: Any, name: str) -> tuple[int, int] | None:
+        """페르소나별 선호 소분류 개수 {min, max}. 없으면 customer 설정을 쓴다."""
+        if value is None:
+            return None
+        if not isinstance(value, dict) or "min" not in value or "max" not in value:
+            raise SimulatorConfigError(f"{name}는 {{min, max}} 형태여야 합니다.")
+        low, high = int(value["min"]), int(value["max"])
+        if low < 0 or high < low:
+            raise SimulatorConfigError(f"{name} 범위가 잘못되었습니다: {low}~{high}")
+        return low, high
 
     def _build_like_index(self) -> tuple[dict[str, list[Product]], dict[str, frozenset[str]]]:
         """페르소나별 like_cat 상품 목록과 product_id 집합 (category_l3 기준)."""
@@ -464,9 +549,11 @@ class SyntheticUserSimulator:
                 persona=persona,
             )
             self._users[user_id] = user
-            self._preferences[user_id] = self._make_preferences(age_group, gender)
+            self._preferences[user_id] = self._make_preferences(age_group, gender, persona_name)
 
-    def _make_preferences(self, age_group: str, gender: str) -> dict[str, Any]:
+    def _make_preferences(
+        self, age_group: str, gender: str, persona: str | None = None
+    ) -> dict[str, Any]:
         customer = self.sim_config["customer"]
         raw_weights = customer["age_category_weights"].get(age_group)
         if raw_weights is None:
@@ -489,11 +576,15 @@ class SyntheticUserSimulator:
         l1_values = list(category_weights)
         preferred_l1 = self._weighted_choice(self.rng, l1_values, list(category_weights.values()))
         l3_values = sorted({p.category_l3 for p in self.by_l1[preferred_l1]})
-        count_cfg = customer["preferred_category_count"]
-        low = int(count_cfg["min"])
-        high = int(count_cfg["max"])
-        if low < 0 or high < low:
-            raise SimulatorConfigError("preferred_category_count 범위가 잘못되었습니다.")
+        override = self.behaviors[persona]["preferred_category_count"] if persona else None
+        if override is not None:
+            low, high = override
+        else:
+            count_cfg = customer["preferred_category_count"]
+            low = int(count_cfg["min"])
+            high = int(count_cfg["max"])
+            if low < 0 or high < low:
+                raise SimulatorConfigError("preferred_category_count 범위가 잘못되었습니다.")
         n = min(len(l3_values), int(self.rng.integers(low, high + 1)))
         chosen = self.rng.choice(l3_values, size=n, replace=False).tolist() if n else []
         return {"category_l1": preferred_l1, "category_l3": frozenset(chosen)}
@@ -576,29 +667,25 @@ class SyntheticUserSimulator:
         )
 
     @staticmethod
-    def _clamp_probability(base: float, *multipliers: float) -> float:
-        probability = float(base)
-        for multiplier in multipliers:
-            probability *= float(multiplier)
-        return min(1.0, max(0.0, probability))
-
-    @staticmethod
-    def _price_multipliers(behavior: dict[str, Any], price: Any) -> dict[str, float]:
-        """단계 키(iv_ratio/vc_ratio/cp_ratio) -> 가격 배수."""
-        if not behavior["price_apply"] or price is None:
-            return {}
+    def _price_scores(behavior: dict[str, Any], price: Any) -> dict[str, float]:
+        """단계(view/cart/purchase)별 가격 점수. 가격이 없으면 모두 0."""
+        scores = dict.fromkeys(REACTION_STAGES, 0.0)
+        if price is None:
+            return scores
         try:
             value = float(price)
         except (TypeError, ValueError):
-            return {}
+            return scores
         if not np.isfinite(value):
-            return {}
-        multiplier = 1.0
-        if behavior["price_like"] > 0 and value <= behavior["price_like"]:
-            multiplier *= behavior["price_like_ratio"]
-        if behavior["price_hate"] > 0 and value >= behavior["price_hate"]:
-            multiplier *= behavior["price_hate_ratio"]
-        return {key: multiplier for key in behavior["price_apply"]}
+            return scores
+        cheap = behavior["price_cheap_max"] > 0 and value <= behavior["price_cheap_max"]
+        expensive = behavior["price_expensive_min"] > 0 and value >= behavior["price_expensive_min"]
+        for stage in REACTION_STAGES:
+            if cheap:
+                scores[stage] += behavior[f"price_{stage}_cheap"]
+            if expensive:
+                scores[stage] += behavior[f"price_{stage}_expensive"]
+        return scores
 
     def _registered_at(self, product: Product) -> datetime | None:
         value = getattr(product, "registered_at", None)
@@ -641,23 +728,24 @@ class SyntheticUserSimulator:
     ) -> list[Event]:
         """entry='impression' 또는 'search' 경로로 view/cart/purchase를 시뮬레이션.
 
-        impression 경로에서는 product_ids 순서가 노출 순위(position 1부터)이며,
-        순위 배수(position_multipliers)를 view 확률에 곱한다. search 결과에는 순위가 없다.
+        각 단계 확률 = sigmoid(점수) (모듈 docstring 참고).
+        impression 경로에서는 product_ids 순서가 노출 순위(position 1부터)이며 순위 점수를 더한다.
+        search 결과에는 순위가 없다.
         schemas.Event 규칙: view/cart/purchase는 product_id만 갖고 query·position은 None.
         """
         persona = user.persona.value
         behavior = self.behaviors[persona]
         liked_ids = self._liked_ids[persona]
-        preferred_l1 = self._preferences[user.user_id]["category_l1"]
-        preferred_l1_multiplier = self.transitions["like_click"]
+        preference = self._preferences[user.user_id]
+        preferred_l1 = preference["category_l1"]
+        preferred_l3 = preference["category_l3"]
+        rm = self.response_model
         if entry == "search":
-            base_view = self.transitions["search_to_view"]
-            entry_ratio = behavior["sv_ratio"]
-            position_factors = [1.0] * len(product_ids)
+            base_view = self.base_logits["search_view"]
+            position_terms = [0.0] * len(product_ids)
         else:
-            base_view = self.transitions["impression_to_view"]
-            entry_ratio = behavior["iv_ratio"]
-            position_factors = self.position_multipliers(len(product_ids))
+            base_view = self.base_logits["impression_view"]
+            position_terms = self.position_scores(len(product_ids))
 
         events: list[Event] = []
         cursor = now
@@ -669,48 +757,47 @@ class SyntheticUserSimulator:
             )
             return cursor
 
-        for product_id, position_factor in zip(product_ids, position_factors, strict=True):
+        for product_id, position_term in zip(product_ids, position_terms, strict=True):
             product = self.product_by_id[product_id]
-            # 페르소나가 좋아하는 소분류(like_cat) -> like_click, 그 외 -> no_like_click
-            liked = product_id in liked_ids
-            like_multiplier = behavior["like_click" if liked else "no_like_click"]
-            # 사용자 선호 대분류(연령·성별 기반, 선호 소분류 포함) -> transitions.like_click
-            l1_multiplier = preferred_l1_multiplier if product.category_l1 == preferred_l1 else 1.0
+            liked = 1.0 if product_id in liked_ids else 0.0
+            pref_l1 = 1.0 if product.category_l1 == preferred_l1 else 0.0
+            pref_l3 = 1.0 if product.category_l3 in preferred_l3 else 0.0
             registered_at = self._registered_at(product)
             is_new = (
-                registered_at is not None
+                1.0
+                if registered_at is not None
                 and timedelta(0) <= now - registered_at <= self.new_item_window
+                else 0.0
             )
-            new_multiplier = behavior["new_product_click"] if is_new else 1.0
-            price_multipliers = self._price_multipliers(behavior, getattr(product, "price", None))
+            price_scores = self._price_scores(behavior, getattr(product, "price", None))
 
-            p_view = self._clamp_probability(
-                base_view,
-                entry_ratio,
-                like_multiplier,
-                l1_multiplier,
-                new_multiplier,
-                price_multipliers.get("iv_ratio", 1.0),
-                position_factor,
+            z_view = (
+                base_view
+                + behavior["like_cat_score"] * liked
+                + rm["user_pref_l1"] * pref_l1
+                + rm["user_pref_l3"] * pref_l3
+                + behavior["new_product_score"] * is_new
+                + behavior["view_score"]
+                + behavior["pref_l3_view"] * pref_l3
+                + price_scores["view"]
+                + position_term
             )
-            if self.rng.random() >= p_view:
+            if self.rng.random() >= self._sigmoid(z_view):
                 continue
             events.append(
                 self._make_event(
-                    user.user_id,
-                    session_id,
-                    EventType.VIEW,
-                    advance(),
-                    product_id=product_id,
+                    user.user_id, session_id, EventType.VIEW, advance(), product_id=product_id
                 )
             )
 
-            p_cart = self._clamp_probability(
-                self.transitions["view_to_cart"],
-                behavior["vc_ratio"],
-                price_multipliers.get("vc_ratio", 1.0),
+            z_cart = (
+                self.base_logits["cart"]
+                + behavior["cart_score"]
+                + behavior["pref_l3_cart"] * pref_l3
+                + price_scores["cart"]
+                + rm["cart_like_bonus"] * (liked + pref_l3)
             )
-            if self.rng.random() >= p_cart:
+            if self.rng.random() >= self._sigmoid(z_cart):
                 continue
             events.append(
                 self._make_event(
@@ -718,12 +805,13 @@ class SyntheticUserSimulator:
                 )
             )
 
-            p_purchase = self._clamp_probability(
-                self.transitions["cart_to_purchase"],
-                behavior["cp_ratio"],
-                price_multipliers.get("cp_ratio", 1.0),
+            z_purchase = (
+                self.base_logits["purchase"]
+                + behavior["purchase_score"]
+                + behavior["pref_l3_purchase"] * pref_l3
+                + price_scores["purchase"]
             )
-            if self.rng.random() < p_purchase:
+            if self.rng.random() < self._sigmoid(z_purchase):
                 events.append(
                     self._make_event(
                         user.user_id,
