@@ -125,3 +125,29 @@ def test_empty_log_and_nonpositive_n() -> None:
     assert _recommender().recommend("U1", 0).items == []
     with pytest.raises(ValueError):
         _recommender().ranked(datetime(2019, 10, 20))  # naive datetime rejected
+
+
+def test_empty_log_fallback_mirrors_part_d_rule() -> None:
+    from src.contracts.popularity import ItemScore
+
+    fallback = [
+        ItemScore(product_id=p, score=s) for p, s in (("P7", 3.0), ("P3", 2.0), ("P1", 1.0))
+    ]
+    rec = PopularRecommender(
+        events=lambda: None,
+        now=lambda: NOW,
+        products=PRODUCTS,
+        feature_store=InMemoryFeatureStore(HistoryFeatureUpdater()),
+        params=PARAMS,
+        empty_log_fallback=fallback,
+    )
+    assert rec.ranked(NOW) == [("P3", 2.0), ("P1", 1.0)]  # P7 not yet registered: skipped
+    with_events = PopularRecommender(
+        events=_events,
+        now=lambda: NOW,
+        products=PRODUCTS,
+        feature_store=InMemoryFeatureStore(HistoryFeatureUpdater()),
+        params=PARAMS,
+        empty_log_fallback=fallback,
+    )
+    assert [pid for pid, _ in with_events.ranked(NOW)] == ["P2", "P4", "P1", "P3"]  # events win

@@ -12,10 +12,14 @@ Rules:
 - Every user (including cold users) gets the same deterministic list (score desc,
   product_id asc - popular_items' order); reason=popular, is_exploration=False.
 - Fewer than n eligible popular items -> fewer results (no other algorithm mixed in).
+- No event log at all (missing or empty): ``empty_log_fallback`` is used, mirroring Part D's
+  cold-start rule (src/serving/event_view.build_cold_start uses stub_popular_items then).
+  Without a fallback the list is empty. Real events always take precedence.
 """
 
+import logging
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 
 import pandas as pd
@@ -27,10 +31,12 @@ from src.contracts.pipeline import (
     StageLatency,
     StageTrace,
 )
-from src.contracts.popularity import PopularityParams
+from src.contracts.popularity import ItemScore, PopularityParams
 from src.contracts.recommendation import Candidate, Reason, RecommendedItem
 from src.contracts.schemas import Product
 from src.recommendation.reranking.popularity import popular_items
+
+logger = logging.getLogger(__name__)
 
 
 class PopularRecommender:
@@ -43,12 +49,14 @@ class PopularRecommender:
         products: Iterable[Product],
         feature_store: FeatureStore,
         params: PopularityParams,
+        empty_log_fallback: Sequence[ItemScore] | None = None,
     ) -> None:
         self._events = events
         self._now = now
         self._registered = {p.product_id: p.registered_at for p in products}
         self._store = feature_store
         self._params = params
+        self._empty_log_fallback = list(empty_log_fallback or [])
         self._cache: tuple[tuple[datetime, int], list[tuple[str, float]]] | None = None
 
     def ranked(self, as_of: datetime) -> list[tuple[str, float]]:
@@ -56,12 +64,17 @@ class PopularRecommender:
         if as_of.tzinfo is None:
             raise ValueError("as_of must be timezone-aware.")
         events = self._events()
-        if events is None or events.empty:
-            return []
-        key = (as_of, len(events))
+        empty = events is None or events.empty
+        key = (as_of, 0 if events is None else len(events))
         if self._cache is not None and self._cache[0] == key:
             return self._cache[1]
-        scores = popular_items(events, as_of, len(self._registered), self._params)
+        if empty:
+            if self._empty_log_fallback:
+                logger.warning("No event log: popular strategy uses the empty-log fallback order")
+            scores = self._empty_log_fallback
+        else:
+            assert events is not None
+            scores = popular_items(events, as_of, len(self._registered), self._params)
         ranked = [
             (s.product_id, s.score)
             for s in scores
