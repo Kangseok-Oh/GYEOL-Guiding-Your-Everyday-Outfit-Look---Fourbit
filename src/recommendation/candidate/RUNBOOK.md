@@ -53,8 +53,11 @@ from src.recommendation.candidate.loader import load
 
 vdir = Path("models/two_tower/v2")
 meta = ModelMeta.model_validate_json((vdir / "meta.json").read_text())
-gen = load(vdir, meta, ModelDeps(config=config, products=products, users=users,
-                                 feature_store=feature_store))
+gen = load(
+    vdir,
+    meta,
+    ModelDeps(config=config, products=products, users=users, feature_store=feature_store),
+)
 candidates = gen.generate("U123", 300, SessionState())  # [] when the user has no history
 ```
 The loader dispatches on `artifact.json` `format_version`: 1 = old ID-only model,
