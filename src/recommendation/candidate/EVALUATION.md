@@ -1,9 +1,11 @@
 # Candidate generation: VALID evaluation plan (Part C)
 
-Status (2026-11-16): **official evaluation BLOCKED**. `src/evaluation/metrics.py` (Part A)
-does not exist on `origin/main` or any remote branch. Part C never re-implements
-`recall_at_k` or `coverage` (AGENTS.md 8장); the harness loads them lazily
-(`evaluate.load_metrics`) and tests use labelled doubles. No Recall number exists yet.
+Status (2026-11-16): **official evaluation run.** Part A's `src/evaluation/metrics.py`
+(PR #60) is merged; the harness loads `recall_at_k` and `coverage` from it unchanged
+(`evaluate.load_metrics`). Its policy matches this plan: mean over queries, relevant ids
+deduplicated, empty-relevant queries excluded, empty ranked list = 0. Part C never
+re-implements metrics (AGENTS.md 8장). Results: `TWO_TOWER_V2.md`; runner
+`run_comparison.py` (torch process) and `build_v2.py` (FAISS process).
 
 Code: `evaluate.py` (harness), `category.py` (V1-V3, cell popularity, Top-K engine),
 `baselines.py` (random, global popularity, ID-only adapter, fallback composite),
@@ -70,7 +72,7 @@ BCE, so its VALID result is labelled optimistic.
 All 7 methods: valid, deterministic lists for all 1,302 queries; p95 `generate()` 0.5-6.3 ms.
 Non-empty lists: V1 701, V2 908, V3 886, id_two_tower 701, non-personal 1,302.
 
-## Next dependency
-Part A: `recall_at_k` and `coverage` in `src/evaluation/metrics.py` (signatures in
-`src/contracts/metrics.py`), plus the evaluation-policy definitions (relevance,
-eligibility, repeat purchases, cold-user inclusion).
+## Open policy questions (Part A)
+`metrics.py` fixes the arithmetic, not the protocol. Still to confirm with Part A:
+relevance = purchases only, eligible catalog = registered <= as_of, repeat purchases not
+excluded, cold users included in the denominator (all as used here).
