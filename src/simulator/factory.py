@@ -55,7 +55,9 @@ def build_for_abtest(
     """
     simulator = SyntheticUserSimulator(config=config, simulator_config=get_simulator_config())
     check_users_match(simulator, users)
-    check_preferences_match(simulator, generation_meta_path(config))
+    meta_path = generation_meta_path(config)
+    check_preferences_match(simulator, meta_path)
+    check_popularity_match(simulator, meta_path)
     return simulator
 
 
@@ -105,6 +107,33 @@ def check_preferences_match(simulator: SyntheticUserSimulator, meta_path: Path) 
         "같은 시드·simulator.yaml·코드·카탈로그로 실행했는지 확인하고, 다르면 배치 데이터를 "
         "다시 만드세요."
     )
+
+
+def check_popularity_match(simulator: SyntheticUserSimulator, meta_path: Path) -> None:
+    """상품 인기도 점수가 배치 때와 같은지 generation_meta.json의 지문으로 확인한다. 다르면 예외.
+
+    인기도가 다르면 같은 추천에도 반응이 달라져, 배치 로그로 학습한 모델을 다른 사용자로
+    평가하게 된다. 메타 파일이나 지문이 없으면(예전 배치) 경고만 남긴다.
+    """
+    if not meta_path.exists():
+        return  # check_preferences_match가 이미 경고했다
+    with meta_path.open("r", encoding="utf-8") as stream:
+        meta = json.load(stream)
+    expected = meta.get("popularity_fingerprint")
+    if not expected:
+        logger.warning(
+            "%s에 popularity_fingerprint가 없어(예전 배치) 상품 인기도를 확인하지 못했습니다. "
+            "배치를 다시 만들면 확인됩니다.",
+            meta_path,
+        )
+        return
+    if simulator.popularity_fingerprint() != expected:
+        raise SimulatorUserMismatchError(
+            "시뮬레이터의 상품 인기도가 배치 데이터를 만들 때와 다릅니다 "
+            f"({meta_path}의 popularity_fingerprint 불일치). simulator.yaml의 popularity "
+            "설정이나 인기도 파일(popularity.path)이 바뀌었는지 확인하고, 바뀌었다면 배치 "
+            "데이터를 다시 만드세요."
+        )
 
 
 def check_users_match(simulator: SyntheticUserSimulator, users: pd.DataFrame) -> None:

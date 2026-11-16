@@ -838,6 +838,11 @@ def main() -> None:
             "random_exposure": simulator.transitions["random_exposure"],
             "transitions": simulator.transitions,
             "response_model": simulator.response_model,
+            "popularity": {
+                "path": str(simulator.popularity_config["path"]),
+                "alpha": simulator.popularity_config["alpha"],
+                "clip": simulator.popularity_config["clip"],
+            },
             "search_session_ratio": simulator.transitions["search_session_ratio"],
             "users_file": str(users_path),
             "events_file": str(events_path),
@@ -846,6 +851,7 @@ def main() -> None:
             # A/B 시뮬레이터가 배치와 같은 사용자 선호·카탈로그인지 확인하는 지문 (factory.py)
             "preferences_fingerprint": simulator.preferences_fingerprint(),
             "catalog_fingerprint": catalog_fingerprint(simulator.products),
+            "popularity_fingerprint": simulator.popularity_fingerprint(),
             **stats,
             "response_checks": response_checks,
         },
