@@ -1,6 +1,7 @@
 """CLIP 계열 임베딩. 텍스트와 이미지를 같은 벡터 공간의 L2 정규화된 float32 벡터로 바꾼다."""
 
 import logging
+import os
 import statistics
 import time
 from collections.abc import Callable, Sequence
@@ -17,7 +18,27 @@ CpuPrecision = Literal["float32", "bfloat16", "auto"]
 CPU_PRECISIONS: tuple[str, ...] = ("float32", "bfloat16", "auto")
 # auto: bfloat16이 이만큼 이상 빨라야 쓴다 (bfloat16 연산을 지원하지 않는 CPU에서는 오히려 느리다)
 AUTO_MIN_SPEEDUP = 1.15
-AUTO_TRIALS = 3
+AUTO_TRIALS = 3  # 회차마다 방식별 측정 횟수
+AUTO_ROUNDS = 5  # 최대 회차. 회차마다 두 방식의 순서를 바꿔 잰다
+AUTO_CLEAR_RATIO = 1.5  # 처음 두 회차 모두 한쪽이 이만큼 이상 빠르면 남은 회차를 건너뛴다
+# 컴퓨터마다 다른 값이라 config 대신 실행 환경(.env)에서 덮어쓸 수 있게 한다
+TORCH_THREADS_ENV = "SEARCH_TORCH_THREADS"
+
+
+def resolve_torch_threads(config_value: Any, env: dict[str, str] | None = None) -> int:
+    """쿼리 인코딩에 쓸 torch 스레드 수. 환경변수가 있으면 config(search.torch_threads)보다 우선.
+
+    0이면 torch 기본값을 그대로 쓴다. torch는 OMP_NUM_THREADS를 물리 코어 수까지만 받아들여서,
+    P·E 코어가 섞인 CPU처럼 기본값보다 많은 스레드가 빠른 경우에는 이 값으로만 늘릴 수 있다.
+    """
+    raw = (os.environ if env is None else env).get(TORCH_THREADS_ENV) or config_value or 0
+    try:
+        threads = int(raw)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"{TORCH_THREADS_ENV}·search.torch_threads는 정수여야 한다: {raw}") from e
+    if threads < 0:
+        raise ValueError(f"{TORCH_THREADS_ENV}·search.torch_threads는 0 이상이어야 한다: {threads}")
+    return threads
 
 
 class Embedder(Protocol):
@@ -54,11 +75,15 @@ class ClipEmbedder:
         text_max_length: int,
         batch_size: int,
         cpu_precision: CpuPrecision = "float32",
+        torch_threads: int = 0,
     ) -> None:
         if cpu_precision not in CPU_PRECISIONS:
             raise ValueError(
                 f"search.cpu_precision은 {CPU_PRECISIONS} 중 하나여야 한다: {cpu_precision}"
             )
+        if torch_threads > 0:
+            # 프로세스 전체 설정이다 (같은 프로세스의 다른 torch 연산도 이 값을 쓴다)
+            torch.set_num_threads(torch_threads)
         self._device = "cuda" if torch.cuda.is_available() else "cpu"
         self._bf16 = False
         self._model = AutoModel.from_pretrained(model_name).eval().to(self._device)
@@ -71,11 +96,12 @@ class ClipEmbedder:
         if self._device == "cpu" and cpu_precision != "float32":
             self._bf16 = cpu_precision == "bfloat16" or self._bf16_is_faster()
         logger.info(
-            "임베딩 모델 로딩: %s (dim=%d, device=%s, 연산 %s)",
+            "임베딩 모델 로딩: %s (dim=%d, device=%s, 연산 %s, torch 스레드 %d)",
             model_name,
             self._dim,
             self._device,
             "bfloat16" if self._bf16 else "float32",
+            torch.get_num_threads(),
         )
 
     @classmethod
@@ -90,6 +116,7 @@ class ClipEmbedder:
             text_max_length=int(search["text_max_length"]),
             batch_size=int(search["image_batch_size"]),
             cpu_precision=precision,
+            torch_threads=resolve_torch_threads(search.get("torch_threads", 0)),
         )
 
     @property
@@ -97,17 +124,42 @@ class ClipEmbedder:
         return self._bf16
 
     def _bf16_is_faster(self) -> bool:
-        """검색 한 건과 같은 크기(이미지 1장)로 float32와 bfloat16을 재서 비교한다."""
-        probe = [Image.new("RGB", (256, 256), (128, 128, 128))]
+        """하이브리드 검색 한 건과 같은 일(텍스트 1개 + 이미지 1장)로 float32와 bfloat16을 비교한다.
 
-        def median_ms(bf16: bool) -> float:
+        한 번만 재면 시작 직후의 흔들림으로 차이가 작은 CPU에서 판단이 바뀔 수 있어, 두 방식을
+        회차마다 순서를 바꿔 가며 최대 AUTO_ROUNDS회 재고 회차별 중앙값의 중앙값으로 비교한다.
+        처음 두 회차 모두 같은 쪽이 AUTO_CLEAR_RATIO배 이상 빠르면(대부분의 CPU) 거기서 끝낸다.
+        한 회차만 튀어서 판단이 정해지지 않게 하기 위해서다.
+        """
+        image = [Image.new("RGB", (256, 256), (128, 128, 128))]
+
+        def probe() -> None:
+            self.encode_texts(["검정 니트"])
+            self.encode_images(image)
+
+        for bf16 in (False, True):  # warm-up
             self._bf16 = bf16
-            self.encode_images(probe)  # warm-up
-            return _median_ms(lambda: self.encode_images(probe), AUTO_TRIALS)
-
-        fp32_ms, bf16_ms = median_ms(False), median_ms(True)
+            probe()
+        samples: dict[bool, list[float]] = {False: [], True: []}
+        ratios: list[float] = []  # 회차별 float32 / bfloat16
+        for r in range(AUTO_ROUNDS):
+            for bf16 in (False, True) if r % 2 == 0 else (True, False):
+                self._bf16 = bf16
+                samples[bf16].append(_median_ms(probe, AUTO_TRIALS))
+            ratios.append(samples[False][-1] / samples[True][-1])
+            if len(ratios) >= 2 and (
+                all(x >= AUTO_CLEAR_RATIO for x in ratios)
+                or all(x <= 1.0 / AUTO_CLEAR_RATIO for x in ratios)
+            ):
+                break
         self._bf16 = False
-        logger.info("CPU 연산 비교 (이미지 1장): float32 %.0fms, bfloat16 %.0fms", fp32_ms, bf16_ms)
+        fp32_ms, bf16_ms = statistics.median(samples[False]), statistics.median(samples[True])
+        logger.info(
+            "CPU 연산 비교 (텍스트 1개 + 이미지 1장, %d회차): float32 %.0fms, bfloat16 %.0fms",
+            len(samples[False]),
+            fp32_ms,
+            bf16_ms,
+        )
         return fp32_ms >= bf16_ms * AUTO_MIN_SPEEDUP
 
     @property
