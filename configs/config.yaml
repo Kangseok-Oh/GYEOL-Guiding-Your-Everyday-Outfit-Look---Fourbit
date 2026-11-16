@@ -88,6 +88,8 @@ two_tower:                     # (팀) Part C Stage 1 후보 생성. decisions.m
     max_epochs: 50
     patience: 2                # VALID 손실이 이 epoch 수 동안 개선되지 않으면 중단
     threads: 2                 # torch CPU 스레드 수 고정 (재현성)
+    negative_sampling: resample  # (팀) fixed = A 파일 그대로 | resample = epoch마다 균등 랜덤 1:4 재추출 (명세 8장 비율 유지)
+    objective: sampled_softmax   # (명세) sampled_softmax = 1:4 프로토콜 | exact_softmax = 전체 카탈로그 (실험, 팀 승인 전 사용 금지)
   faiss:                       # (명세) Item 임베딩을 FAISS에 저장, 후보 300개 이상
     index_type: hnsw           # hnsw (서빙) | flat (정확 검색, 평가 기준)
     hnsw_m: 32
