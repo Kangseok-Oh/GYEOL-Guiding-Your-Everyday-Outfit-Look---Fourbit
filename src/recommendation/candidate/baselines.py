@@ -18,9 +18,9 @@ import numpy as np
 import pandas as pd
 import torch
 
-from src.contracts.recommendation import Candidate, CandidateGenerator, SessionState
+from src.contracts.recommendation import Candidate, SessionState
 from src.recommendation.candidate.category import CatalogIndex, FloatArray, check_before
-from src.recommendation.candidate.evaluate import data_cutoff
+from src.recommendation.candidate.composite import FallbackGenerator
 from src.recommendation.candidate.model import TwoTowerModel
 from src.recommendation.candidate.pilot_checkpoint import restore_experiment
 
@@ -91,12 +91,4 @@ class IdTwoTowerAdapter:
         return self.catalog.top_k(scores, user_id, n)
 
 
-class FallbackGenerator:
-    def __init__(self, primary: CandidateGenerator, fallback: CandidateGenerator) -> None:
-        self.primary, self.fallback = primary, fallback
-        self.data_cutoff: datetime = max(data_cutoff(primary), data_cutoff(fallback))
-
-    def generate(self, user_id: str, n: int, session: SessionState) -> list[Candidate]:
-        return self.primary.generate(user_id, n, session) or self.fallback.generate(
-            user_id, n, session
-        )
+__all__ = ["FallbackGenerator", "GlobalPopularityGenerator", "IdTwoTowerAdapter", "RandomGenerator"]

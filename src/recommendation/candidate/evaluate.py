@@ -348,6 +348,61 @@ def _after_cutoff(queries: Sequence[Query], products: Iterable[Product], cutoff:
     )  # fmt: skip
 
 
+@dataclass
+class SnapshotContext:
+    """Queries, eligible catalog and the as-of FeatureStore, built once per snapshot."""
+
+    queries: list[Query]
+    eligible: frozenset[str]
+    store: InMemoryFeatureStore
+    products: Sequence[Product]
+    notes: list[str]
+
+
+def prepare_snapshot(
+    events: pd.DataFrame,
+    products: Sequence[Product],
+    as_of: datetime,
+    end: datetime,
+    updater: FeatureUpdater,
+) -> SnapshotContext:
+    """Build the snapshot inputs once (only events < as_of enter the store)."""
+    queries, eligible = snapshot_queries(events, products, as_of, end)
+    store = InMemoryFeatureStore(updater)
+    store.ingest(frame_to_events(events.loc[events["timestamp"] < as_of]))
+    notes = []
+    crossing = events.loc[events["timestamp"] < as_of, "session_id"]
+    bought = events.loc[
+        (events["timestamp"] >= as_of) & (events["timestamp"] < end)
+        & (events["event_type"] == "purchase") & events["session_id"].isin(set(crossing))
+    ]  # fmt: skip
+    if len(bought):
+        notes.append(
+            f"{len(bought)} relevant purchase events belong to sessions that began before "
+            "as_of; their earlier same-session views are part of the history."
+        )
+    return SnapshotContext(queries, eligible, store, products, notes)
+
+
+def evaluate_prepared(
+    context: SnapshotContext,
+    make_generator: GeneratorFactory,
+    metrics: Metrics,
+    k: int = 300,
+    determinism_checks: int = 20,
+) -> EvalReport:
+    """Snapshot protocol on a prepared context (identical to evaluate_snapshot)."""
+    store, queries, eligible = context.store, context.queries, context.eligible
+    generator = make_generator(store)
+    ranked = [_retrieve(generator, store, q, k, eligible) for q in queries]
+    for q, r in zip(queries[:determinism_checks], ranked, strict=False):
+        if _retrieve(generator, store, q, k, eligible) != r:
+            raise ValueError(f"{q.user_id}: generator is not deterministic")
+    after = _after_cutoff(queries, context.products, data_cutoff(generator))
+    notes = list(context.notes)
+    return _score("snapshot", queries, ranked, k, metrics, len(eligible), notes, after)
+
+
 def evaluate_snapshot(
     make_generator: GeneratorFactory,
     events: pd.DataFrame,
@@ -364,27 +419,8 @@ def evaluate_snapshot(
     ``make_generator`` receives the as-of FeatureStore, as serving loaders receive
     ``ModelDeps.feature_store``.
     """
-    queries, eligible = snapshot_queries(events, products, as_of, end)
-    store = InMemoryFeatureStore(updater)
-    store.ingest(frame_to_events(events.loc[events["timestamp"] < as_of]))
-    generator = make_generator(store)
-    ranked = [_retrieve(generator, store, q, k, eligible) for q in queries]
-    for q, r in zip(queries[:determinism_checks], ranked, strict=False):
-        if _retrieve(generator, store, q, k, eligible) != r:
-            raise ValueError(f"{q.user_id}: generator is not deterministic")
-    notes = []
-    crossing = events.loc[events["timestamp"] < as_of, "session_id"]
-    bought = events.loc[
-        (events["timestamp"] >= as_of) & (events["timestamp"] < end)
-        & (events["event_type"] == "purchase") & events["session_id"].isin(set(crossing))
-    ]  # fmt: skip
-    if len(bought):
-        notes.append(
-            f"{len(bought)} relevant purchase events belong to sessions that began before "
-            "as_of; their earlier same-session views are part of the history."
-        )
-    after = _after_cutoff(queries, products, data_cutoff(generator))
-    return _score("snapshot", queries, ranked, k, metrics, len(eligible), notes, after)
+    context = prepare_snapshot(events, products, as_of, end, updater)
+    return evaluate_prepared(context, make_generator, metrics, k, determinism_checks)
 
 
 def evaluate_rolling(
