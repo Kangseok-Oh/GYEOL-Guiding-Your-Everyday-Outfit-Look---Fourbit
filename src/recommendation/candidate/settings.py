@@ -12,6 +12,7 @@ from typing import Any, Literal
 from src.common.seed import get_seed
 
 IndexType = Literal["hnsw", "flat"]
+NegativeSampling = Literal["fixed", "resample"]
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,7 @@ class TrainSettings:
     patience: int
     threads: int
     negative_ratio: int
+    negative_sampling: NegativeSampling = "fixed"
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "TrainSettings":
@@ -44,6 +46,7 @@ class TrainSettings:
             patience=int(train["patience"]),
             threads=int(train["threads"]),
             negative_ratio=int(config["data"]["negative_sampling"]["two_tower_ratio"]),
+            negative_sampling=_negative_sampling(train),
         )
         positive = (
             settings.embedding_dim, settings.price_buckets, settings.history_limit,
@@ -53,6 +56,14 @@ class TrainSettings:
         if min(positive) < 1 or settings.learning_rate <= 0 or settings.weight_decay < 0:
             raise ValueError("two_tower settings must be positive (weight_decay >= 0).")
         return settings
+
+
+def _negative_sampling(train: dict[str, Any]) -> NegativeSampling:
+    """fixed = Part A's sampled file; resample = fresh uniform 1:4 negatives every epoch."""
+    mode = str(train.get("negative_sampling", "fixed"))
+    if mode not in ("fixed", "resample"):
+        raise ValueError(f"two_tower.train.negative_sampling must be fixed or resample: {mode}")
+    return "resample" if mode == "resample" else "fixed"
 
 
 @dataclass(frozen=True)

@@ -97,3 +97,33 @@ Reading the results (no tuning was done on these numbers):
   recommendations, not to candidates).
 - Which model to serve is a team decision: spec-compliant v2 (protocol) vs the exact
   objective (quality). Both load through the same loader once a FAISS artifact exists.
+
+## Diagnosis of the v2 regression and the resampled-negative run (2026-11-16 15:30)
+Measured on the same snapshot (1,302 users, 94,739 items, official metrics):
+
+| Model | HNSW | exact FlatIP | purchase-history | activity-only | coverage | + fallback |
+|---|---:|---:|---:|---:|---:|---:|
+| v2, Part A's fixed 1:4 negatives (`models/two_tower/v1`) | 0.0806 | 0.0822 | 0.1209 | 0.0967 | 0.2146 | 0.0962 |
+| v2, resampled uniform 1:4 per epoch (`models/two_tower/v2`) | **0.1007** | 0.0977 | 0.1485 | 0.1289 | 0.2826 | 0.1162 |
+| exact-softmax feature model (e23, smaller features) | - | 0.1623 | 0.2389 | 0.2099 | 0.4050 | 0.1779 |
+
+- **ANN is not the cause** (measured): exact FlatIP vs HNSW differ by <= 0.003 for both
+  models. HNSW/exact Top-300 overlap is low (0.83 / 0.76) because 94,739 items have only
+  86,409 distinct vectors and many near-tied scores, not because relevant items are lost.
+  Raising efSearch to 4096 lifts overlap to 0.91 at p95 10.5 ms with no recall need.
+- **Fixed negatives overfit** (measured): with Part A's fixed file the TRAIN-VALID sampled
+  loss gap grew from ~0 (epoch 9) to +0.08 (epoch 20) while VALID full NLL stalled; 40% of
+  the catalog never appears as a TRAIN negative. Redrawing uniform 1:4 negatives every
+  epoch (same ratio, same eligibility; `two_tower.train.negative_sampling: resample`)
+  removed the gap, improved VALID full NLL 10.457 -> 10.233 and Recall@300 +0.020.
+- **The objective dominates** (measured ladder: fixed 1:4 0.081 -> resampled 1:4 0.101 ->
+  exact full-catalog 0.162). Feature effects are NOT isolated: no run combines the v2
+  features with the exact objective, so "colour/profile hurt" is unproven.
+- Resampled v2 vs V2 count: -0.067 [-0.081, -0.051] (not non-inferior); vs category
+  popularity +0.032 [+0.017, +0.048] (superior).
+
+Why 0.30 is hard here (measured): 392/1,302 VALID purchasers (30.1%) have no history, so a
+history-based generator scores 0 for them and its ceiling is 0.699; reaching 0.30 overall
+needs ~0.43 on warm users (0.41 with the popularity fallback), which equals the earlier
+oracle ceiling for knowing each purchase's exact category_l3 (0.43). Best warm-user
+recall today is 0.25 (V2, purchase-history cohort).

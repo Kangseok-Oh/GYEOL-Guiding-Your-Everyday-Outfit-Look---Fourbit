@@ -38,6 +38,7 @@ from src.contracts.schemas import Product, SplitMeta, User
 from src.recommendation.candidate.features_v2 import (
     ItemTable,
     SampledExample,
+    UniformNegativeSampler,
     VocabV2,
     build_sampled_examples,
     pad_histories,
@@ -90,12 +91,20 @@ class Catalog:
         self.registered = torch.from_numpy(table.registered_ns)
 
 
-def sampled_loss(model: TwoTowerV2, data: Encoded, cat: Catalog, idx: Tensor) -> Tensor:
+def sampled_loss(
+    model: TwoTowerV2,
+    data: Encoded,
+    cat: Catalog,
+    idx: Tensor,
+    candidates: Tensor | None = None,
+) -> Tensor:
+    """Sampled softmax over each example's candidates (Part A's file, or ``candidates``)."""
     user = model.user_vectors(data.hist[idx], data.hist_z[idx], data.mask[idx], data.profile[idx])
-    cand = data.cand[idx].clamp(min=0)
+    chosen = data.cand if candidates is None else candidates
+    cand = chosen[idx].clamp(min=0)
     vec, bias = model.item_vectors(cat.fields[cand], cat.z[cand])
     logits = (user.unsqueeze(1) * vec).sum(-1) + bias
-    return sampled_softmax_loss(logits, data.valid[idx])
+    return sampled_softmax_loss(logits, chosen[idx] >= 0)
 
 
 @torch.no_grad()
@@ -166,6 +175,11 @@ def main() -> None:
     logger.info("TRAIN %s", train_stats)
     logger.info("VALID %s", valid_stats)
     tr, va, cat = Encoded(train_ex, table, s), Encoded(valid_ex, table, s), Catalog(table)
+    sampler = (
+        UniformNegativeSampler(table, train_ex, train.loc[train["event_type"] == "purchase"])
+        if s.negative_sampling == "resample"
+        else None
+    )
     model = TwoTowerV2(vocab.item_sizes, vocab.profile_sizes, s.embedding_dim)
     optimizer = torch.optim.Adam(
         model.parameters(), lr=s.learning_rate, weight_decay=s.weight_decay
@@ -179,10 +193,16 @@ def main() -> None:
         tick = time.perf_counter()
         if epoch:
             model.train()
+            epoch_cand = None
+            if sampler is not None:  # fresh uniform 1:negative_ratio negatives this epoch
+                negatives = sampler.sample(
+                    derive_seed(f"two_tower_v2_negatives:{epoch}", s.seed), s.negative_ratio
+                )
+                epoch_cand = torch.cat([tr.cand[:, :1], torch.from_numpy(negatives)], dim=1)
             order = torch.randperm(len(tr), generator=shuffle)
             for start in range(0, len(order), s.batch_size):
                 optimizer.zero_grad(set_to_none=True)
-                loss = sampled_loss(model, tr, cat, order[start : start + s.batch_size])
+                loss = sampled_loss(model, tr, cat, order[start : start + s.batch_size], epoch_cand)
                 if not torch.isfinite(loss):
                     raise ValueError("Nonfinite training loss.")
                 loss.backward()  # type: ignore[no-untyped-call]  # torch stub is unannotated
@@ -240,7 +260,13 @@ def main() -> None:
     report = {
         "kind": "two_tower_v2_training_not_an_artifact",
         "objective": f"sampled softmax over 1 positive + {s.negative_ratio} uniform random "
-        "negatives (Part A two_tower_train); NOT exact full-catalog softmax",
+        + (
+            "negatives redrawn every epoch (TRAIN purchases, registration-eligible at the "
+            "example cutoff)"
+            if s.negative_sampling == "resample"
+            else "negatives (Part A two_tower_train, fixed)"
+        )
+        + "; NOT exact full-catalog softmax",
         "selection": "min VALID full-catalog NLL (epoch 0 included)",
         "settings": s.__dict__,
         "runtime": {"python": platform.python_version(), "torch": torch.__version__},

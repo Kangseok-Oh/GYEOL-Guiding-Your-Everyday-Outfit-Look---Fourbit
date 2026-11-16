@@ -185,3 +185,40 @@ def test_settings_from_config() -> None:
     config["two_tower"]["faiss"]["search_k"] = 10
     with pytest.raises(ValueError):
         FaissSettings.from_config(config)
+
+
+def test_uniform_negative_sampler_rules(vocab: fv.VocabV2) -> None:
+    table = fv.ItemTable(vocab, PRODUCTS)
+    early = T0 + timedelta(days=1)  # only P1-P4 registered; P5 arrives on day 2
+    example = fv.SampledExample(
+        user_id="U1",
+        session_id="S1",
+        query_time=early,
+        eligibility_time=early,
+        candidates=(table.position["P1"], table.position["P2"]),
+        history=(),
+        profile=(0, 0),
+    )
+    purchases = _events([(1, "U1", "S0", "purchase", T0 + H, 2)])  # bought P2 before cutoff
+    sampler = fv.UniformNegativeSampler(table, [example], purchases)
+    a = sampler.sample(seed=1, ratio=2)
+    assert a.shape == (1, 2) and len(set(a[0])) == 2
+    assert {table.ids[i] for i in a[0]} == {
+        "P3",
+        "P4",
+    }  # not P1 (positive), P2 (bought), P5 (later)
+    assert np.array_equal(a, sampler.sample(seed=1, ratio=2))
+    with pytest.raises(ValueError, match="Too few"):
+        sampler.sample(seed=1, ratio=3)
+    wide = fv.SampledExample(
+        user_id="U9",
+        session_id="S2",
+        query_time=CUT,
+        eligibility_time=CUT,
+        candidates=(table.position["P1"],),
+        history=(),
+        profile=(0, 0),
+    )
+    many = fv.UniformNegativeSampler(table, [wide], purchases.iloc[0:0])
+    draws = {tuple(sorted(many.sample(seed=s, ratio=2)[0])) for s in range(30)}
+    assert len(draws) > 1 and all(table.position["P1"] not in d for d in draws)

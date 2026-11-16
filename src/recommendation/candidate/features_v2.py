@@ -323,3 +323,57 @@ def build_sampled_examples(
         )
     stats["examples"] = len(examples)
     return examples, stats
+
+
+class UniformNegativeSampler:
+    """Fresh uniform random negatives per epoch at the protocol ratio (명세 8장 1:4).
+
+    For each example: ``ratio`` distinct items drawn uniformly from products registered at
+    or before the example's eligibility_time, excluding the positive and every item the
+    user purchased strictly before the example's query_time (Part A's exclusion rule,
+    applied at our single recommendation cutoff). Deterministic for a given seed.
+    """
+
+    def __init__(
+        self,
+        table: ItemTable,
+        examples: Sequence[SampledExample],
+        purchases: pd.DataFrame,
+    ) -> None:
+        self._order = np.argsort(table.registered_ns, kind="stable")
+        self._sorted_ns = table.registered_ns[self._order]
+        self._n_eligible = np.searchsorted(
+            self._sorted_ns,
+            np.array([pd.Timestamp(e.eligibility_time).value for e in examples], dtype=np.int64),
+            side="right",
+        )
+        bought: dict[str, list[tuple[int, int]]] = {}
+        for row in purchases.itertuples(index=False):
+            pos = table.position.get(str(row.product_id))
+            if pos is not None:
+                bought.setdefault(str(row.user_id), []).append(
+                    (pd.Timestamp(row.timestamp).value, pos)
+                )
+        self._excluded: list[frozenset[int]] = []
+        for e in examples:
+            query_ns = pd.Timestamp(e.query_time).value
+            past = {pos for ts, pos in bought.get(e.user_id, []) if ts < query_ns}
+            self._excluded.append(frozenset(past | {e.candidates[0]}))
+
+    def sample(self, seed: int, ratio: int) -> IntArray:
+        """[N, ratio] item positions; raises if an example has too few eligible items."""
+        rng = np.random.default_rng(seed)
+        out = np.empty((len(self._excluded), ratio), dtype=np.int64)
+        for row, (n, excluded) in enumerate(zip(self._n_eligible, self._excluded, strict=True)):
+            if n - len(excluded) < ratio:
+                raise ValueError("Too few eligible negatives for an example.")
+            chosen: list[int] = []
+            while len(chosen) < ratio:
+                for rank in rng.integers(0, n, size=2 * ratio):
+                    pos = int(self._order[rank])
+                    if pos not in excluded and pos not in chosen:
+                        chosen.append(pos)
+                        if len(chosen) == ratio:
+                            break
+            out[row] = chosen
+        return out
