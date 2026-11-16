@@ -8,7 +8,9 @@ import torch
 
 from src.search import embedding as embedding_module
 from src.search.embedding import (
+    AUTO_CLEAR_RATIO,
     AUTO_MIN_SPEEDUP,
+    AUTO_ROUNDS,
     TORCH_THREADS_ENV,
     ClipEmbedder,
     resolve_torch_threads,
@@ -20,6 +22,7 @@ def _bare(bf16: bool = False) -> ClipEmbedder:
     emb = ClipEmbedder.__new__(ClipEmbedder)
     emb._bf16 = bf16
     emb.encode_images = lambda images: np.zeros((len(images), 4), dtype=np.float32)  # type: ignore[method-assign]
+    emb.encode_texts = lambda texts: np.zeros((len(texts), 4), dtype=np.float32)  # type: ignore[method-assign]
     return emb
 
 
@@ -126,3 +129,34 @@ def test_from_config_passes_torch_threads(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.delenv(TORCH_THREADS_ENV)
     ClipEmbedder.from_config(cfg)
     assert seen["threads"] == 4
+
+
+def test_auto_stops_early_when_difference_is_clear(monkeypatch: pytest.MonkeyPatch) -> None:
+    emb = _bare()
+    calls: list[bool] = []
+
+    def fake_median(fn: Any, trials: int) -> float:
+        calls.append(emb._bf16)
+        return 100.0 if emb._bf16 else 100.0 * AUTO_CLEAR_RATIO * 2
+
+    monkeypatch.setattr(embedding_module, "_median_ms", fake_median)
+    assert emb._bf16_is_faster() is True
+    assert calls == [False, True, True, False]  # 2회차에서 끝낸다
+
+
+def test_auto_alternates_order_and_uses_median_when_close(monkeypatch: pytest.MonkeyPatch) -> None:
+    """차이가 작으면 모든 회차를 재고, 한 회차의 튄 값에 판단이 끌려가지 않는다."""
+    emb = _bare()
+    calls: list[bool] = []
+    # float32: 첫 회차만 튀어서 느리게 나오고 나머지는 bfloat16과 같다
+    fp32 = iter([300.0] + [100.0] * (AUTO_ROUNDS - 1))
+
+    def fake_median(fn: Any, trials: int) -> float:
+        calls.append(emb._bf16)
+        return 100.0 if emb._bf16 else next(fp32)
+
+    monkeypatch.setattr(embedding_module, "_median_ms", fake_median)
+    assert emb._bf16_is_faster() is False
+    assert len(calls) == 2 * AUTO_ROUNDS
+    assert calls[:4] == [False, True, True, False]  # 회차마다 순서를 바꾼다
+    assert emb._bf16 is False

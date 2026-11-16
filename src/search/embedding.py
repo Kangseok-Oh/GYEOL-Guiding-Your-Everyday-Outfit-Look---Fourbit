@@ -18,7 +18,9 @@ CpuPrecision = Literal["float32", "bfloat16", "auto"]
 CPU_PRECISIONS: tuple[str, ...] = ("float32", "bfloat16", "auto")
 # auto: bfloat16이 이만큼 이상 빨라야 쓴다 (bfloat16 연산을 지원하지 않는 CPU에서는 오히려 느리다)
 AUTO_MIN_SPEEDUP = 1.15
-AUTO_TRIALS = 3
+AUTO_TRIALS = 3  # 회차마다 방식별 측정 횟수
+AUTO_ROUNDS = 5  # 최대 회차. 회차마다 두 방식의 순서를 바꿔 잰다
+AUTO_CLEAR_RATIO = 1.5  # 처음 두 회차 모두 한쪽이 이만큼 이상 빠르면 남은 회차를 건너뛴다
 # 컴퓨터마다 다른 값이라 config 대신 실행 환경(.env)에서 덮어쓸 수 있게 한다
 TORCH_THREADS_ENV = "SEARCH_TORCH_THREADS"
 
@@ -122,17 +124,42 @@ class ClipEmbedder:
         return self._bf16
 
     def _bf16_is_faster(self) -> bool:
-        """검색 한 건과 같은 크기(이미지 1장)로 float32와 bfloat16을 재서 비교한다."""
-        probe = [Image.new("RGB", (256, 256), (128, 128, 128))]
+        """하이브리드 검색 한 건과 같은 일(텍스트 1개 + 이미지 1장)로 float32와 bfloat16을 비교한다.
 
-        def median_ms(bf16: bool) -> float:
+        한 번만 재면 시작 직후의 흔들림으로 차이가 작은 CPU에서 판단이 바뀔 수 있어, 두 방식을
+        회차마다 순서를 바꿔 가며 최대 AUTO_ROUNDS회 재고 회차별 중앙값의 중앙값으로 비교한다.
+        처음 두 회차 모두 같은 쪽이 AUTO_CLEAR_RATIO배 이상 빠르면(대부분의 CPU) 거기서 끝낸다.
+        한 회차만 튀어서 판단이 정해지지 않게 하기 위해서다.
+        """
+        image = [Image.new("RGB", (256, 256), (128, 128, 128))]
+
+        def probe() -> None:
+            self.encode_texts(["검정 니트"])
+            self.encode_images(image)
+
+        for bf16 in (False, True):  # warm-up
             self._bf16 = bf16
-            self.encode_images(probe)  # warm-up
-            return _median_ms(lambda: self.encode_images(probe), AUTO_TRIALS)
-
-        fp32_ms, bf16_ms = median_ms(False), median_ms(True)
+            probe()
+        samples: dict[bool, list[float]] = {False: [], True: []}
+        ratios: list[float] = []  # 회차별 float32 / bfloat16
+        for r in range(AUTO_ROUNDS):
+            for bf16 in (False, True) if r % 2 == 0 else (True, False):
+                self._bf16 = bf16
+                samples[bf16].append(_median_ms(probe, AUTO_TRIALS))
+            ratios.append(samples[False][-1] / samples[True][-1])
+            if len(ratios) >= 2 and (
+                all(x >= AUTO_CLEAR_RATIO for x in ratios)
+                or all(x <= 1.0 / AUTO_CLEAR_RATIO for x in ratios)
+            ):
+                break
         self._bf16 = False
-        logger.info("CPU 연산 비교 (이미지 1장): float32 %.0fms, bfloat16 %.0fms", fp32_ms, bf16_ms)
+        fp32_ms, bf16_ms = statistics.median(samples[False]), statistics.median(samples[True])
+        logger.info(
+            "CPU 연산 비교 (텍스트 1개 + 이미지 1장, %d회차): float32 %.0fms, bfloat16 %.0fms",
+            len(samples[False]),
+            fp32_ms,
+            bf16_ms,
+        )
         return fp32_ms >= bf16_ms * AUTO_MIN_SPEEDUP
 
     @property
