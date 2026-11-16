@@ -222,3 +222,39 @@ def test_uniform_negative_sampler_rules(vocab: fv.VocabV2) -> None:
     many = fv.UniformNegativeSampler(table, [wide], purchases.iloc[0:0])
     draws = {tuple(sorted(many.sample(seed=s, ratio=2)[0])) for s in range(30)}
     assert len(draws) > 1 and all(table.position["P1"] not in d for d in draws)
+
+
+def test_training_mode_settings_validated() -> None:
+    config = get_config()
+    config["two_tower"] = {
+        "embedding_dim": 16,
+        "price_buckets": 5,
+        "history_limit": 20,
+        "train": {
+            "learning_rate": 0.01,
+            "weight_decay": 1e-5,
+            "batch_size": 1024,
+            "max_epochs": 50,
+            "patience": 2,
+            "threads": 2,
+        },
+        "faiss": {
+            "index_type": "hnsw",
+            "hnsw_m": 32,
+            "hnsw_ef_construction": 200,
+            "hnsw_ef_search": 512,
+            "search_k": 600,
+        },
+    }
+    default = TrainSettings.from_config(config)
+    assert (default.negative_sampling, default.objective) == ("fixed", "sampled_softmax")
+    config["two_tower"]["train"].update(negative_sampling="resample", objective="exact_softmax")
+    chosen = TrainSettings.from_config(config)
+    assert (chosen.negative_sampling, chosen.objective) == ("resample", "exact_softmax")
+    for key, bad in (("negative_sampling", "hard"), ("objective", "bpr")):
+        config["two_tower"]["train"][key] = bad
+        with pytest.raises(ValueError):
+            TrainSettings.from_config(config)
+        config["two_tower"]["train"][key] = (
+            "resample" if key == "negative_sampling" else "exact_softmax"
+        )

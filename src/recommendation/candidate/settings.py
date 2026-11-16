@@ -13,6 +13,7 @@ from src.common.seed import get_seed
 
 IndexType = Literal["hnsw", "flat"]
 NegativeSampling = Literal["fixed", "resample"]
+Objective = Literal["sampled_softmax", "exact_softmax"]
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,7 @@ class TrainSettings:
     threads: int
     negative_ratio: int
     negative_sampling: NegativeSampling = "fixed"
+    objective: Objective = "sampled_softmax"
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "TrainSettings":
@@ -47,6 +49,7 @@ class TrainSettings:
             threads=int(train["threads"]),
             negative_ratio=int(config["data"]["negative_sampling"]["two_tower_ratio"]),
             negative_sampling=_negative_sampling(train),
+            objective=_objective(train),
         )
         positive = (
             settings.embedding_dim, settings.price_buckets, settings.history_limit,
@@ -64,6 +67,17 @@ def _negative_sampling(train: dict[str, Any]) -> NegativeSampling:
     if mode not in ("fixed", "resample"):
         raise ValueError(f"two_tower.train.negative_sampling must be fixed or resample: {mode}")
     return "resample" if mode == "resample" else "fixed"
+
+
+def _objective(train: dict[str, Any]) -> Objective:
+    """sampled_softmax = 1 positive + negative_ratio negatives (명세 8장 protocol);
+    exact_softmax = every product eligible at the example cutoff (experimental)."""
+    mode = str(train.get("objective", "sampled_softmax"))
+    if mode not in ("sampled_softmax", "exact_softmax"):
+        raise ValueError(
+            f"two_tower.train.objective must be sampled_softmax or exact_softmax: {mode}"
+        )
+    return "exact_softmax" if mode == "exact_softmax" else "sampled_softmax"
 
 
 @dataclass(frozen=True)

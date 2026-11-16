@@ -107,6 +107,22 @@ def sampled_loss(
     return sampled_softmax_loss(logits, chosen[idx] >= 0)
 
 
+EXACT_CHUNK = (
+    256  # memory-only chunking; gradients are accumulated, so results equal the full batch
+)
+
+
+def exact_nll_sum(model: TwoTowerV2, data: Encoded, cat: Catalog, idx: Tensor) -> Tensor:
+    """Sum over idx of -log softmax(target) over every product registered at or before each
+    example's eligibility_time (exact full-catalog objective; target = candidates[0])."""
+    user = model.user_vectors(data.hist[idx], data.hist_z[idx], data.mask[idx], data.profile[idx])
+    vec, bias = model.item_vectors(cat.fields, cat.z)
+    logits = user @ vec.T + bias
+    eligible = cat.registered.unsqueeze(0) <= data.elig_ns[idx].unsqueeze(1)
+    lse = torch.logsumexp(logits.masked_fill(~eligible, float("-inf")), dim=1)
+    return (lse - logits.gather(1, data.cand[idx, :1]).squeeze(1)).sum()
+
+
 @torch.no_grad()
 def evaluate(model: TwoTowerV2, data: Encoded, cat: Catalog, batch: int) -> dict[str, float]:
     """Mean sampled loss and exact full-catalog NLL (items registered <= example cutoff)."""
@@ -177,7 +193,7 @@ def main() -> None:
     tr, va, cat = Encoded(train_ex, table, s), Encoded(valid_ex, table, s), Catalog(table)
     sampler = (
         UniformNegativeSampler(table, train_ex, train.loc[train["event_type"] == "purchase"])
-        if s.negative_sampling == "resample"
+        if s.negative_sampling == "resample" and s.objective == "sampled_softmax"
         else None
     )
     model = TwoTowerV2(vocab.item_sizes, vocab.profile_sizes, s.embedding_dim)
@@ -201,11 +217,20 @@ def main() -> None:
                 epoch_cand = torch.cat([tr.cand[:, :1], torch.from_numpy(negatives)], dim=1)
             order = torch.randperm(len(tr), generator=shuffle)
             for start in range(0, len(order), s.batch_size):
+                part = order[start : start + s.batch_size]
                 optimizer.zero_grad(set_to_none=True)
-                loss = sampled_loss(model, tr, cat, order[start : start + s.batch_size], epoch_cand)
-                if not torch.isfinite(loss):
-                    raise ValueError("Nonfinite training loss.")
-                loss.backward()  # type: ignore[no-untyped-call]  # torch stub is unannotated
+                if s.objective == "exact_softmax":
+                    for offset in range(0, len(part), EXACT_CHUNK):
+                        chunk = part[offset : offset + EXACT_CHUNK]
+                        loss = exact_nll_sum(model, tr, cat, chunk) / len(part)
+                        if not torch.isfinite(loss):
+                            raise ValueError("Nonfinite training loss.")
+                        loss.backward()  # type: ignore[no-untyped-call]
+                else:
+                    loss = sampled_loss(model, tr, cat, part, epoch_cand)
+                    if not torch.isfinite(loss):
+                        raise ValueError("Nonfinite training loss.")
+                    loss.backward()  # type: ignore[no-untyped-call]  # torch stub is unannotated
                 optimizer.step()
         record: dict[str, Any] = {
             "epoch": epoch,
@@ -259,7 +284,10 @@ def main() -> None:
     (out / "vocab.json").write_text(json.dumps(vocab.to_json(), ensure_ascii=False, indent=2))
     report = {
         "kind": "two_tower_v2_training_not_an_artifact",
-        "objective": f"sampled softmax over 1 positive + {s.negative_ratio} uniform random "
+        "objective": "exact full-catalog softmax over every product eligible at the example "
+        "cutoff (experimental; departs from the 명세 8장 1:4 protocol)"
+        if s.objective == "exact_softmax"
+        else f"sampled softmax over 1 positive + {s.negative_ratio} uniform random "
         + (
             "negatives redrawn every epoch (TRAIN purchases, registration-eligible at the "
             "example cutoff)"

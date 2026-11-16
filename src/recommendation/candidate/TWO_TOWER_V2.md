@@ -127,3 +127,33 @@ history-based generator scores 0 for them and its ceiling is 0.699; reaching 0.3
 needs ~0.43 on warm users (0.41 with the popularity fallback), which equals the earlier
 oracle ceiling for knowing each purchase's exact category_l3 (0.43). Best warm-user
 recall today is 0.25 (V2, purchase-history cohort).
+
+## Objective isolation: v2 architecture with exact full-catalog softmax (2026-11-16 15:30)
+Same v2 architecture, features, preprocessing, examples, cutoffs, seed and settings; only
+`two_tower.train.objective: exact_softmax` (each example normalised over every product
+registered at its cutoff; 1,024-batches processed in 256-row chunks with gradient
+accumulation = the same gradient). Feasible on CPU: ~15 s/epoch, 29 epochs, patience stop.
+Best epoch 27: TRAIN full NLL 9.882, VALID full NLL 9.955 (with history 9.638); converged
+(VALID moved < 0.02 over epochs 22-28). Artifact `models/two_tower/v3` (v1, v2 unchanged).
+**Experimental: departs from the 명세 8장 1:4 protocol; not approved for serving.**
+
+Official VALID Recall@300, same snapshot (1,302 users, 94,739 items):
+
+| Model | Architecture | Objective | HNSW | exact FlatIP | warm users (purch / view-only) | +fallback | coverage (HNSW) |
+|---|---|---|---:|---:|---|---:|---:|
+| v2 fixed 1:4 (`v1`) | v2 (profile, colour, l2, log price) | sampled, Part A fixed negatives | 0.0806 | 0.0822 | 0.121 / 0.097 | 0.0962 | 0.215 |
+| v2 resampled 1:4 (`v2`) | v2 | sampled, fresh uniform 1:4 per epoch | 0.1007 | 0.0977 | 0.149 / 0.129 | 0.1162 | 0.283 |
+| **v2 exact (`v3`)** | v2 | **exact full-catalog softmax** | **0.1576** | **0.1602** | 0.230 / 0.210 | **0.1732** | 0.338 |
+| old exact feature model (e23) | l1, cell, price bucket; no profile/colour | exact grouped softmax | - | 0.1623 (in-memory) | 0.239 / 0.210 | 0.1779 | 0.405 |
+| V2 view-history count | counts, no learning | - | - | 0.1673 | 0.252 / 0.199 | 0.1828 | 0.580 |
+
+- Objective effect (same architecture): 0.0806 -> 0.1007 -> 0.1576 (HNSW).
+- Feature effect (same exact objective): v3 0.1602 vs e23 0.1623 (exact search): the added
+  profile/colour/l2/log-price features give no measured gain (unpaired; within noise).
+- v3 vs V2 count (paired, user bootstrap): -0.0097 [-0.0242, +0.0050] -> not non-inferior
+  (lower bound below -0.01). v3 does not beat V2. v3 vs category popularity: +0.089 superior.
+- HNSW vs exact for v3: Recall 0.1576 vs 0.1602; Top-300 ID overlap 0.774; HNSW Top-300
+  keeps 98.0% of the exact Top-300 score mass (min 80.9%); 77.5% of HNSW items score >=
+  the exact 300th score, so ~22% are genuinely lower-scored (real but small ranking loss).
+  p50/p95: HNSW 0.77 / 0.83 ms, exact 0.67 / 0.71 ms.
+- Recall@300 >= 0.30 is not met by any model.

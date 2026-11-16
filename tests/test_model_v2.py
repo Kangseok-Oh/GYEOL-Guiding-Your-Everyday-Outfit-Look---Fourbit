@@ -89,3 +89,41 @@ def test_deterministic_initialization() -> None:
     a, b = _model(), _model()
     for (ka, va), (kb, vb) in zip(a.state_dict().items(), b.state_dict().items(), strict=True):
         assert ka == kb and torch.equal(va, vb)
+
+
+def test_exact_objective_masks_by_cutoff_and_chunking_is_exact() -> None:
+    from types import SimpleNamespace
+
+    from src.recommendation.candidate.train_v2 import exact_nll_sum
+
+    model = _model()
+    hist, z, mask, profile = _batch()
+    fields = torch.tensor([[1, 1, 2, 3, 1], [3, 2, 1, 4, 2], [2, 1, 3, 2, 3], [1, 2, 4, 1, 2]])
+    cat = SimpleNamespace(
+        fields=fields,
+        z=torch.tensor([0.3, -0.7, 0.1, 0.0]),
+        registered=torch.tensor([10, 20, 30, 40]),
+    )
+    data = SimpleNamespace(
+        hist=hist,
+        hist_z=z,
+        mask=mask,
+        profile=profile,
+        elig_ns=torch.tensor([25, 40]),
+        cand=torch.tensor([[0, -1], [3, -1]]),
+    )
+    idx = torch.arange(2)
+    loss = exact_nll_sum(model, data, cat, idx)  # type: ignore[arg-type]
+    with torch.no_grad():
+        user = model.user_vectors(hist, z, mask, profile)
+        vec, bias = model.item_vectors(fields, cat.z)
+        logits = user @ vec.T + bias
+    manual = -torch.log_softmax(logits[0, :2], 0)[0] - torch.log_softmax(logits[1], 0)[3]
+    assert torch.allclose(loss, manual)  # example 0 sees only items registered <= 25
+    full = _model()
+    (exact_nll_sum(full, data, cat, idx) / 2).backward()  # type: ignore[arg-type,no-untyped-call]
+    chunked = _model()
+    for i in range(2):
+        (exact_nll_sum(chunked, data, cat, idx[i : i + 1]) / 2).backward()  # type: ignore[arg-type,no-untyped-call]
+    for (name, a), (_, b) in zip(full.named_parameters(), chunked.named_parameters(), strict=True):
+        assert torch.allclose(a.grad, b.grad, atol=1e-6), name
