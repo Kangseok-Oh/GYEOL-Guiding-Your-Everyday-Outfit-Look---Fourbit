@@ -1,8 +1,8 @@
 """Controlled experimental training of the feature-aware Two-Tower (Part C, Step 4).
 
-ONE run, predeclared settings (no VALID tuning): dim 16, seed 42, Adam lr 0.01, weight
-decay 1e-5, batch 1024, max 10 epochs, early stopping patience 2 on VALID exact grouped
-NLL (epoch 0 = initialization is a candidate; earliest best wins), 2 CPU threads.
+Reference (ablation) trainer for the exact grouped-softmax model. Settings come from
+configs/config.yaml two_tower.* via TrainSettings (seed = get_seed()); early stopping on
+VALID exact grouped NLL (epoch 0 is a candidate; earliest best wins).
 
 Data: Part A archive members train/valid/products/meta only (TEST never opened).
 Optimization uses TRAIN examples only. VALID examples (sessions starting in
@@ -36,6 +36,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import torch
 
+from src.common.config import get_config
 from src.common.seed import derive_seed, set_seed
 from src.contracts.recommendation import SessionState
 from src.contracts.schemas import Product, SplitMeta
@@ -56,11 +57,11 @@ from src.recommendation.candidate.features import (
     build_examples,
     history_tensor,
 )
+from src.recommendation.candidate.settings import TrainSettings
 
 logger = logging.getLogger(__name__)
 
-DIM, SEED, LR, WEIGHT_DECAY = 16, 42, 0.01, 1e-5
-BATCH, MAX_EPOCHS, PATIENCE, THREADS = 1024, 10, 2, 2
+# Hyperparameters come from configs/config.yaml two_tower.* (TrainSettings); seed = get_seed().
 MEMBERS = ("meta.json", "train.parquet", "valid.parquet", "products.parquet")
 
 
@@ -73,11 +74,14 @@ def _read(zipped: ZipFile, name: str) -> pd.DataFrame:
 class Batches:
     """Pre-encoded example tensors; denominators always via groups.example_counts."""
 
-    def __init__(self, examples: list[TrainingExample], groups: ItemGroups) -> None:
+    def __init__(
+        self, examples: list[TrainingExample], groups: ItemGroups, batch_size: int
+    ) -> None:
         if not examples:
             raise ValueError("No examples.")
         self.examples = examples
         self.groups = groups
+        self.batch_size = batch_size
         self.history, self.mask = history_tensor([e.history for e in examples])
         self.target = torch.tensor([e.target_group for e in examples], dtype=torch.long)
 
@@ -101,8 +105,8 @@ class Batches:
         model.eval()
         total = 0.0
         with torch.no_grad():
-            for start in range(0, len(index), BATCH):
-                part = index[start : start + BATCH]
+            for start in range(0, len(index), self.batch_size):
+                part = index[start : start + self.batch_size]
                 total += float(self.loss(model, part, features)) * len(part)
         value = total / len(index)
         if not math.isfinite(value):
@@ -172,11 +176,12 @@ def main() -> None:
     parser.add_argument(
         "--max-epochs",
         type=int,
-        default=MAX_EPOCHS,
-        help="Training budget only; every other setting is fixed. Default = first run (10).",
+        default=None,
+        help="Override two_tower.train.max_epochs (training budget only).",
     )
     args = parser.parse_args()
-    max_epochs: int = args.max_epochs
+    settings = TrainSettings.from_config(get_config())
+    max_epochs: int = args.max_epochs if args.max_epochs is not None else settings.max_epochs
     if not 1 <= max_epochs <= 200:
         parser.error("--max-epochs must be within 1..200.")
     out: Path = args.output_dir
@@ -186,8 +191,8 @@ def main() -> None:
         level="INFO", stream=sys.stdout, force=True, format="%(asctime)s %(levelname)s %(message)s"
     )
     started = time.perf_counter()
-    set_seed(SEED, deterministic_torch=True)
-    torch.set_num_threads(THREADS)
+    set_seed(settings.seed, deterministic_torch=True)
+    torch.set_num_threads(settings.threads)
 
     with args.archive.open("rb") as source:
         archive_sha = hashlib.file_digest(source, "sha256").hexdigest()
@@ -211,12 +216,15 @@ def main() -> None:
         window=(meta.train_end, meta.valid_end),
     )
     logger.info("Examples: TRAIN %s | VALID %s", train_stats, valid_stats)
-    train_b, valid_b = Batches(train_ex, groups), Batches(valid_ex, groups)
+    train_b = Batches(train_ex, groups, settings.batch_size)
+    valid_b = Batches(valid_ex, groups, settings.batch_size)
     features = groups.features()
 
-    model = FeatureTwoTowerModel(vocab.sizes, DIM)
-    optimizer = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=WEIGHT_DECAY)
-    shuffle = torch.Generator().manual_seed(derive_seed("feature_two_tower_shuffle", SEED))
+    model = FeatureTwoTowerModel(vocab.sizes, settings.embedding_dim)
+    optimizer = torch.optim.Adam(
+        model.parameters(), lr=settings.learning_rate, weight_decay=settings.weight_decay
+    )
+    shuffle = torch.Generator().manual_seed(derive_seed("feature_two_tower_shuffle", settings.seed))
     refs, subset = reference_nll(valid_b, stats, vocab)
     view_subset = torch.tensor(subset, dtype=torch.long)
     history: list[dict[str, Any]] = []
@@ -227,8 +235,8 @@ def main() -> None:
         if epoch:
             model.train()
             order = torch.randperm(len(train_b), generator=shuffle)
-            for start in range(0, len(order), BATCH):
-                part = order[start : start + BATCH]
+            for start in range(0, len(order), settings.batch_size):
+                part = order[start : start + settings.batch_size]
                 optimizer.zero_grad(set_to_none=True)
                 loss = train_b.loss(model, part, features)
                 if not torch.isfinite(loss):
@@ -255,8 +263,10 @@ def main() -> None:
             best_state = {k: v.detach().clone() for k, v in model.state_dict().items()}
         else:
             stale += 1
-            if stale >= PATIENCE:
-                stop_reason = f"patience {PATIENCE}: no VALID improvement after epoch {best_epoch}"
+            if stale >= settings.patience:
+                stop_reason = (
+                    f"patience {settings.patience}: no VALID improvement after epoch {best_epoch}"
+                )
                 logger.info("Early stop after epoch %d (%s)", epoch, stop_reason)
                 break
     model.load_state_dict(best_state)
@@ -274,7 +284,7 @@ def main() -> None:
     gen = FeatureCandidateGenerator(model, groups, catalog, store)
     lists = [ev._retrieve(gen, store, q, 300, eligible) for q in queries]
     repeat = [ev._retrieve(gen, store, q, 300, eligible) for q in queries]
-    reloaded = FeatureTwoTowerModel(vocab.sizes, DIM)
+    reloaded = FeatureTwoTowerModel(vocab.sizes, settings.embedding_dim)
     out.mkdir(parents=True, exist_ok=False)
     torch.save(best_state, out / "checkpoint.pt")
     reloaded.load_state_dict(
@@ -317,14 +327,14 @@ def main() -> None:
     report = {
         "kind": "experimental_feature_two_tower_not_for_serving",
         "settings": {
-            "dim": DIM,
-            "seed": SEED,
-            "lr": LR,
-            "weight_decay": WEIGHT_DECAY,
-            "batch": BATCH,
+            "dim": settings.embedding_dim,
+            "seed": settings.seed,
+            "lr": settings.learning_rate,
+            "weight_decay": settings.weight_decay,
+            "batch": settings.batch_size,
             "max_epochs": max_epochs,
-            "patience": PATIENCE,
-            "threads": THREADS,
+            "patience": settings.patience,
+            "threads": settings.threads,
             "selection": "min VALID exact grouped NLL, epoch 0 included",
         },
         "runtime": {"python": platform.python_version(), "torch": torch.__version__},

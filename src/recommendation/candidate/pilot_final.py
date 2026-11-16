@@ -20,6 +20,7 @@ from zipfile import ZipFile
 import pandas as pd
 import torch
 
+from src.common.seed import get_seed
 from src.contracts.recommendation import SessionState
 from src.contracts.schemas import Product, SplitMeta
 from src.recommendation.candidate.pilot import PilotSettings, parquet_member, run_pilot
@@ -112,7 +113,7 @@ def main() -> None:
         batch_size=4096,
         epochs=3,
         threads=2,
-        seed=42,
+        seed=get_seed(),
         max_steps=math.ceil(EXPECTED["train"][0] / 4096) * 3,
         weight_decay=1e-5,
         embedding_l2=0,

@@ -20,6 +20,7 @@ from zipfile import ZipFile
 
 import torch
 
+from src.common.seed import get_seed
 from src.recommendation.candidate.pilot import (
     PilotResult,
     PilotSettings,
@@ -277,17 +278,18 @@ def main() -> None:
         batch_size=4096,
         epochs=3,
         threads=2,
-        seed=42,
+        seed=get_seed(),
         max_steps=129,
         weight_decay=1e-5,
         embedding_l2=0,
     )
     logger.info(
-        "Startup: archive=%s modes=BCE then Pairwise device=cpu seed=42 dim=16 "
+        "Startup: archive=%s modes=BCE then Pairwise device=cpu seed=%d dim=16 "
         "Adam lr=0.01 weight_decay=1e-5 batch=4096 epochs=3 threads=2 "
         "TRAIN=172490 (34498+/137992-) VALID=21560 (4312+/17248-) "
         "TRAIN-only mappings expected users=9037 items=76297",
         args.archive,
+        settings.seed,
     )
     preflight = archive_preflight(settings)
     limitations = [
