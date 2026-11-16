@@ -16,7 +16,6 @@ from PIL import Image
 
 from src.contracts.features import FeatureStore, OnlineUserFeatures
 from src.contracts.pipeline import (
-    STRATEGY_POPULAR,
     STRATEGY_TWO_TOWER_ONLY,
     RecommendationResult,
     StageLatency,
@@ -175,22 +174,6 @@ class _BaselineStub:
             session=session,
             latency=StageLatency(candidate_ms=elapsed, total_ms=elapsed),
         )
-
-
-class StubPopularRecommender(_BaselineStub):
-    """인기도 베이스라인 자리표시. 모든 사용자에게 같은 순서."""
-
-    name = STRATEGY_POPULAR
-
-    def __init__(self, catalog: Catalog, feature_store: FeatureStore) -> None:
-        super().__init__(feature_store)
-        self._popular = [(s.product_id, s.score) for s in stub_popular_items(catalog)]
-
-    def _ranked(self, user_id: str) -> list[tuple[str, float]]:
-        return self._popular
-
-    def _reason(self) -> Reason:
-        return Reason.POPULAR
 
 
 class StubTwoTowerOnlyRecommender(_BaselineStub):
