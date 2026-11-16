@@ -15,6 +15,8 @@ the contract's training-serving skew guard. Changing the cap or adding fields is
 separate, reviewed change (config PR / contract PR), not part of v1.
 """
 
+from typing import Any
+
 from src.contracts.features import OnlineUserFeatures
 from src.contracts.schemas import Event, EventType
 
@@ -30,6 +32,11 @@ class HistoryFeatureUpdater:
         if type(recent_views_limit) is not int or recent_views_limit < 1:
             raise ValueError("recent_views_limit must be a positive int.")
         self._limit = recent_views_limit
+
+    @classmethod
+    def from_config(cls, config: dict[str, Any]) -> "HistoryFeatureUpdater":
+        """Cap from configs/config.yaml features.recent_views_limit (shared-config PR)."""
+        return cls(int(config["features"]["recent_views_limit"]))
 
     @property
     def recent_views_limit(self) -> int:
