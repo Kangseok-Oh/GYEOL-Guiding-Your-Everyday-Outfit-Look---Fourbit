@@ -38,7 +38,7 @@ from src.common.log import setup_logging
 from src.common.settings import get_settings
 from src.contracts.features import FeatureStore
 from src.feature_store.factory import build_feature_store
-from src.serving.stubs import StubFeatureUpdater
+from src.features.updater import HistoryFeatureUpdater
 
 logger = logging.getLogger(__name__)
 
@@ -181,7 +181,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     setup_logging(settings.log_level)
 
-    feature_store, backend = build_feature_store(settings, StubFeatureUpdater())
+    feature_store, backend = build_feature_store(
+        settings, HistoryFeatureUpdater.from_config(get_config())
+    )
     if backend != "redis":
         logger.warning("Redis에 연결하지 못해 feature_lookup은 서버와 무관한 메모리 기준으로 잰다")
     try:

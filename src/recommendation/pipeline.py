@@ -28,7 +28,7 @@ recommendation.log_refresh_seconds마다 반영된다 (API의 실시간 로그 �
         runner.services.feature_store.ingest(reaction)
         runner.services.feedback_sink.observe(reaction)
 
-TODO(C·D): 실제 FeatureUpdater(src/features/)가 생기면 from_events의 updater로 넘긴다
+updater를 주지 않으면 C의 HistoryFeatureUpdater(features.recent_views_limit)를 쓴다.
 """
 
 import logging
@@ -42,9 +42,9 @@ from src.contracts.features import FeatureStore, FeatureUpdater, OnlineUserFeatu
 from src.contracts.pipeline import RecommendationResult
 from src.contracts.schemas import Event, EventType
 from src.feature_store.memory import InMemoryFeatureStore
+from src.features.updater import HistoryFeatureUpdater
 from src.serving.container import Services, build_services
 from src.serving.event_view import LOG_COLUMNS
-from src.serving.stubs import StubFeatureUpdater
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +113,7 @@ class OfflineRunner:
         past = events.loc[events["timestamp"] < as_of]
         logger.info("오프라인 러너: as_of=%s, 이벤트 %d건 중 %d건 사용",
                     as_of, len(events), len(past))  # fmt: skip
-        store = InMemoryFeatureStore(updater or StubFeatureUpdater())
+        store = InMemoryFeatureStore(updater or HistoryFeatureUpdater.from_config(config))
         store.ingest(events_from_frame(past))
         clock = SimulationClock(as_of)
         recorder = _RecordingFeatureStore(store)
