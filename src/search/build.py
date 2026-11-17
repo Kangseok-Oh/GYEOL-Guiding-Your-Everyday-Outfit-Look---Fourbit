@@ -24,6 +24,7 @@ from src.contracts.schemas import Product
 from src.search.bm25 import BM25_DIR, Bm25SearchEngine
 from src.search.embedding import ClipEmbedder, Embedder, l2_normalize
 from src.search.fusion import FusionSettings
+from src.search.images import product_image_file
 from src.search.index import VECTORS_FILE, VectorIndex, build_index
 from src.search.text import product_title
 
@@ -39,12 +40,13 @@ def build_product_vectors(
 ) -> tuple[np.ndarray, int]:
     """상품별 벡터 (len(products), dim)와 이미지를 찾은 상품 수를 돌려준다."""
     vectors = embedder.encode_texts([product_title(p) for p in products])
-    with_image = [i for i, p in enumerate(products) if (image_root / p.image_path).is_file()]
+    files = [product_image_file(image_root, p.image_path) for p in products]
+    with_image = [i for i, f in enumerate(files) if f.is_file()]
     for start in range(0, len(with_image), batch_size):
         rows = with_image[start : start + batch_size]
         images = []
         for i in rows:
-            with Image.open(image_root / products[i].image_path) as im:
+            with Image.open(files[i]) as im:
                 images.append(im.convert("RGB"))
         image_vecs = embedder.encode_images(images)
         vectors[rows] = l2_normalize(text_weight * vectors[rows] + (1 - text_weight) * image_vecs)
@@ -63,7 +65,7 @@ def build(
     search = config["search"]
     vectors, n_images = build_product_vectors(
         products,
-        ClipEmbedder.from_config(config),
+        ClipEmbedder.from_config(config, cpu_precision="float32"),  # 상품 벡터는 float32로 고정
         image_root=get_path("data_dir", config),
         text_weight=float(search["product_text_weight"]),
         batch_size=int(search["image_batch_size"]),

@@ -35,6 +35,7 @@ from src.contracts.schemas import Product
 from src.contracts.search import SearchEngine
 from src.search.embedding import Embedder, l2_normalize
 from src.search.fusion import FusionSearchEngine, FusionSettings, rrf_fuse
+from src.search.images import product_image_file
 from src.search.index import VectorIndex
 from src.search.testset import SearchQuery, augment_query_image, load_testset
 
@@ -85,7 +86,7 @@ def query_inputs(
         image = None
         if q.image_product_id is not None:
             product = products_by_id[q.image_product_id]
-            raw = Image.open(image_root / product.image_path).convert("RGB")
+            raw = Image.open(product_image_file(image_root, product.image_path)).convert("RGB")
             image = augment_query_image(raw, make_rng(f"search-eval:{q.query_id}"))
         out.append(QueryInput(kind=q.kind, text=q.text, image=image, relevant_ids=q.relevant_ids))
     return out
@@ -384,6 +385,17 @@ def main() -> None:
         engine, inputs, args.k, int(lat_cfg["warmup_calls"]), int(lat_cfg["measured_calls"])
     )
     report = score(ranked, relevant, kinds_out, lat_ms, k=args.k)
+    # 검색 종류마다 걸리는 시간이 크게 달라 (이미지 인코딩) 종류별 p95도 따로 남긴다
+    for kind, kind_report in report["per_query_type"].items():
+        kind_inputs = [q for q in inputs if q.kind == kind]
+        kind_latency = measure_search_latency(
+            engine,
+            kind_inputs,
+            args.k,
+            int(lat_cfg["warmup_calls"]),
+            int(lat_cfg["measured_calls"]),
+        )
+        kind_report["p95_ms"] = kind_latency.p95_ms
     report["p95_ms"] = latency.p95_ms
     report["p50_ms"] = latency.p50_ms
     report["vector_p95_ms"] = summarize_ms(samples).p95_ms

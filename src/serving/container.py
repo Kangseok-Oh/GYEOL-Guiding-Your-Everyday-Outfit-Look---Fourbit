@@ -2,8 +2,7 @@
 
 Two-Tower·DeepFM·세션 GRU는 models/<model>/CURRENT 버전이 있으면 자동으로 로드한다
 (src/serving/models.py). 검색은 paths.index_dir에 FAISS 인덱스가 있으면 B의 CLIP 검색을 쓴다.
-그 밖의 교체 예: StubPopularRecommender → C의 인기도 베이스라인,
-StubFeatureUpdater → C의 src/features/ 구현.
+인기도 베이스라인은 C의 PopularRecommender, FeatureUpdater는 C의 HistoryFeatureUpdater를 쓴다.
 
 추천 전략은 이름으로 고른다 (전략 패턴). API는 config의 recommendation.strategy를 쓰고,
 A/B 테스트·오프라인 평가는 services.get_recommender("<이름>")으로 원하는 전략을 쓴다.
@@ -23,8 +22,11 @@ from src.common.config import get_path
 from src.contracts.features import FeatureStore
 from src.contracts.model_registry import ModelDeps
 from src.contracts.pipeline import FeedbackSink, Recommender
+from src.contracts.popularity import PopularityParams
 from src.contracts.search import SearchEngine
 from src.feature_store.memory import InMemoryFeatureStore
+from src.features.updater import HistoryFeatureUpdater
+from src.recommendation.candidate.popular_strategy import PopularRecommender
 from src.recommendation.reranking.mab import ArmStatsStore, MabExplorer
 from src.recommendation.reranking.new_items import NewItemInjector
 from src.recommendation.reranking.simple import SimpleReRanker
@@ -42,12 +44,11 @@ from src.serving.models import (
 from src.serving.recommender import StagedRecommender
 from src.serving.stubs import (
     StubCandidateGenerator,
-    StubFeatureUpdater,
-    StubPopularRecommender,
     StubRanker,
     StubSearchEngine,
     StubSessionEncoder,
     StubTwoTowerOnlyRecommender,
+    stub_popular_items,
 )
 
 logger = logging.getLogger(__name__)
@@ -135,7 +136,7 @@ def build_services(
         if events is None
         else EventLogView(config, catalog, clock, events)
     )
-    store = feature_store or InMemoryFeatureStore(StubFeatureUpdater())
+    store = feature_store or InMemoryFeatureStore(HistoryFeatureUpdater.from_config(config))
     models = ModelSet(
         models_dir=get_path("models_dir", config),
         deps=ModelDeps(
@@ -166,7 +167,14 @@ def build_services(
             clock=clock,
             new_items=NewItemInjector.from_config(config, catalog.all(), event_log.now),
         ),
-        StubPopularRecommender(catalog, store),
+        PopularRecommender(
+            events=event_log.events,
+            now=event_log.now,
+            products=catalog.all(),
+            feature_store=store,
+            params=PopularityParams.from_config(config),
+            empty_log_fallback=stub_popular_items(catalog),
+        ),
         StubTwoTowerOnlyRecommender(generator, store, candidate_n),
     ]
     services = Services(

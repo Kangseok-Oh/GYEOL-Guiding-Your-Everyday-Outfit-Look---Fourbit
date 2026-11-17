@@ -30,6 +30,7 @@ from PIL import Image, ImageEnhance, ImageOps
 from src.common.config import get_config, get_path
 from src.common.seed import make_rng
 from src.contracts.schemas import Product
+from src.search.images import product_image_file
 from src.search.queries import (
     CATEGORY_EQUIVALENTS,
     CATEGORY_SYNONYMS,
@@ -312,7 +313,7 @@ def main() -> None:
     queries = build_testset(
         products,
         SearchTestsetSettings.from_config(config),
-        has_image=lambda p: (image_root / p.image_path).is_file(),
+        has_image=lambda p: product_image_file(image_root, p.image_path).is_file(),
         seed=int(config["seed"]),
     )
     out = get_path("search_testset", config)

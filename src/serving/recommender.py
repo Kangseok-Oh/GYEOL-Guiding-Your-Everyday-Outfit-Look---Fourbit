@@ -6,6 +6,10 @@ FeatureStore → CandidateGenerator → Ranker → ReRanker 순서로 호출하�
 신규 사용자(이력 cold_start_min_events개 미만)는 후보 생성·랭킹을 건너뛰고 인기·트렌딩 폴백을
 ReRanker에 넘긴다 (src/recommendation/reranking/cold_start.py). 이 시간은 reranking_ms에 들어간다.
 
+이력이 있어도 후보 생성기가 후보를 하나도 돌려주지 않으면(예: 조회 이력이 없어 User Tower 입력이
+빈 사용자) 같은 폴백을 쓴다. 후보가 있지만 랭킹 결과가 n개보다 적으면 폴백 상품을 랭킹 결과
+뒤에 채운다. 두 경우 모두 폴백 상품의 사유는 popular·trending·new_item이다.
+
 new_items를 주면 후보(또는 폴백 목록)에 신규 상품을 더한다 (reranking/new_items.py).
 Two-Tower가 뽑지 않은 신규 상품도 ReRanker의 신규 상품 노출 보장 대상이 되게 한다.
 """
@@ -91,23 +95,18 @@ class StagedRecommender:
 
         candidates: list[Candidate] = []
         candidate_ms = ranking_ms = 0.0
-        if self._cold_start.is_cold(features):
-            start = time.perf_counter()
-            fallback = [f for f in self._cold_start.items() if f.product_id in self._catalog]
-            ranked = [self._scored(f.product_id, f.score) for f in fallback]
-            reasons = {f.product_id: f.reason for f in fallback}
-            # 신규 상품은 폴백 목록 뒤에 둔다 (인기 순위를 바꾸지 않고 보장·탐색 대상만 넓힌다)
-            lowest = min((f.score for f in fallback), default=0.0)
-            for pid in self._inject(user_id, reasons.keys()):
-                ranked.append(self._scored(pid, lowest - 1.0))
-                reasons[pid] = Reason.NEW_ITEM
-            items = _retag(self._reranker.rerank(user_id, ranked, n), reasons)
-            reranking_ms = _ms(start)
-        else:
+        cold = self._cold_start.is_cold(features)
+        if not cold:
             start = time.perf_counter()
             candidates = self._generator.generate(user_id, self._candidate_n, session)
             candidate_ms = _ms(start)
 
+        if cold or not candidates:
+            start = time.perf_counter()
+            ranked, reasons = self._fallback(user_id)
+            items = _retag(self._reranker.rerank(user_id, ranked, n), reasons)
+            reranking_ms = _ms(start)
+        else:
             start = time.perf_counter()
             ids = [c.product_id for c in candidates]
             ids += self._inject(user_id, ids)
@@ -117,7 +116,19 @@ class StagedRecommender:
             ranking_ms = _ms(start)
 
             start = time.perf_counter()
-            items = self._reranker.rerank(user_id, ranked, n)
+            reasons = {}
+            if len(ranked) < n:
+                # 후보가 모자라면 폴백 상품을 랭킹 결과 뒤에 채운다 (랭킹 순서는 바꾸지 않는다)
+                lowest = min(s.score for s in ranked)
+                taken = set(ids)
+                extra = [
+                    f for f in self._cold_start.items()
+                    if f.product_id in self._catalog and f.product_id not in taken
+                ]  # fmt: skip
+                ranked += [self._scored(f.product_id, lowest - 1.0 - i) for i, f in
+                           enumerate(extra)]  # fmt: skip
+                reasons = {f.product_id: f.reason for f in extra}
+            items = _retag(self._reranker.rerank(user_id, ranked, n), reasons)
             reranking_ms = _ms(start)
 
         return RecommendationResult(
@@ -134,6 +145,18 @@ class StagedRecommender:
             ),
             trace=StageTrace(candidates=candidates, ranked=ranked) if with_trace else None,
         )
+
+    def _fallback(self, user_id: str) -> tuple[list[ScoredItem], dict[str, Reason]]:
+        """인기·트렌딩 폴백 목록과 상품별 사유. 신규 상품은 폴백 목록 뒤에 붙인다."""
+        fallback = [f for f in self._cold_start.items() if f.product_id in self._catalog]
+        ranked = [self._scored(f.product_id, f.score) for f in fallback]
+        reasons = {f.product_id: f.reason for f in fallback}
+        # 신규 상품은 폴백 목록 뒤에 둔다 (인기 순위를 바꾸지 않고 보장·탐색 대상만 넓힌다)
+        lowest = min((f.score for f in fallback), default=0.0)
+        for pid in self._inject(user_id, reasons.keys()):
+            ranked.append(self._scored(pid, lowest - 1.0))
+            reasons[pid] = Reason.NEW_ITEM
+        return ranked, reasons
 
     def _inject(self, user_id: str, existing: Iterable[str]) -> list[str]:
         if self._new_items is None:
