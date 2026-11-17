@@ -56,6 +56,7 @@
 |---|---|---|---|---|
 | Two-Tower pairwise 파일럿 | 2026-11-12 | C 전용 실험 모드에서 사용자·시각별 1양성:4음성을 검증하고 softplus(음성−양성) 평균으로 3 epochs·129 updates 비교, 공식 모델 발행 없이 models/_pilots에 격리 | BCE와 update 예산을 맞추되 배치·선택 기준 차이와 데이터 시간 누수 한계를 명시; 상세 결과는 src/recommendation/candidate/PILOT.md | C |
 | Two-Tower 수정 데이터 비교 | 2026-11-13 | 11월 12일 수정 ZIP의 해시·전체 TRAIN/VALID·그룹·매핑 검증 후 동일 초기화로 BCE와 pairwise를 각 1회 실행하고 stdout 진행 로그와 조건부 진단을 별도 파일럿에 보존 | 미래 구매 제외에 관한 이전 ZIP의 한계를 이번 데이터에 그대로 적용하지 않으며, VALID 개선 근거 부족과 생성기·계약·서빙 정책의 남은 한계를 명시; PILOT.md 참조 | C |
+| Two-Tower 보조 셀 예측 손실 (v4) | 2026-11-17 | Two-Tower 학습 손실 = 1:4 균등 랜덤 네거티브 sampled softmax(그대로) + `two_tower.train.aux_cell_weight`(1.0) × 사용자 벡터로 구매 상품의 (l1, l3) 셀을 맞히는 CE (Item Tower의 셀 임베딩·bias 공유, 파라미터 추가 없음, 아티팩트 형식 그대로). `two_tower.embedding_dim` 16→32, `two_tower.faiss.hnsw_ef_search` 512→2048. 학습된 `models/two_tower/v4`는 활성화하지 않음 (CURRENT는 팀 결정) | 11/17 데이터에서 1:4 목표가 포화(양성>음성 94%인데 전체 순위 중앙값 1,230, 음성이 같은 셀일 확률 0.8%)해 사용자 관심 셀 순위를 학습하지 못했다. TRAIN 내부 시간순 holdout으로만 가중치·차원·efSearch를 골랐고(warm 0.2573→0.3190), VALID는 동결 후 1회 평가: warm(view·cart·purchase 5건 이상) 873명 Recall@300 0.3148 [0.290, 0.341], 전체 1,433명 0.2026. TEST 미사용. 서빙은 차원을 가중치에서, efSearch를 artifact.json에서 읽어 기존 아티팩트에 영향 없음 (TWO_TOWER_V2.md) | C (공용 config: 승인 필요) |
 
 ### D 서빙·인프라
 

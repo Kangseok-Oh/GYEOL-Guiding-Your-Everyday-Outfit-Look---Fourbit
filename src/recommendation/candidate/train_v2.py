@@ -2,7 +2,8 @@
 
 Optimization: TRAIN only, Part A's two_tower_train (1 positive : 4 uniform random
 negatives, 명세 8장) with history/profile attached at ONE cutoff per example (session
-start). Loss: sampled softmax over each example's candidates (not exact full softmax).
+start). Loss: sampled softmax over each example's candidates (not exact full softmax),
+plus two_tower.train.aux_cell_weight * cell-prediction CE when > 0 (additional term).
 Selection: VALID full-catalog NLL over every item eligible at the example cutoff
 (diagnostic exact likelihood); early stopping with two_tower.train.patience.
 Settings: configs/config.yaml two_tower.* (TrainSettings), seed = get_seed().
@@ -43,7 +44,7 @@ from src.recommendation.candidate.features_v2 import (
     build_sampled_examples,
     pad_histories,
 )
-from src.recommendation.candidate.model_v2 import TwoTowerV2, sampled_softmax_loss
+from src.recommendation.candidate.model_v2 import TwoTowerV2, aux_cell_loss, sampled_softmax_loss
 from src.recommendation.candidate.settings import TrainSettings
 from src.recommendation.candidate.tower_np import TowerWeights
 
@@ -105,6 +106,12 @@ def sampled_loss(
     vec, bias = model.item_vectors(cat.fields[cand], cat.z[cand])
     logits = (user.unsqueeze(1) * vec).sum(-1) + bias
     return sampled_softmax_loss(logits, chosen[idx] >= 0)
+
+
+def aux_term(model: TwoTowerV2, data: Encoded, cat: Catalog, idx: Tensor) -> Tensor:
+    """Auxiliary cell-prediction CE for the examples ``idx`` (positive = candidates[:, 0])."""
+    user = model.user_vectors(data.hist[idx], data.hist_z[idx], data.mask[idx], data.profile[idx])
+    return aux_cell_loss(model, user, cat.fields[data.cand[idx, 0]])
 
 
 EXACT_CHUNK = (
@@ -227,7 +234,9 @@ def main() -> None:
                             raise ValueError("Nonfinite training loss.")
                         loss.backward()  # type: ignore[no-untyped-call]
                 else:
-                    loss = sampled_loss(model, tr, cat, part, epoch_cand)
+                    loss = sampled_loss(model, tr, cat, part, epoch_cand)  # primary 1:4
+                    if s.aux_cell_weight > 0:  # additional term, never a replacement
+                        loss = loss + s.aux_cell_weight * aux_term(model, tr, cat, part)
                     if not torch.isfinite(loss):
                         raise ValueError("Nonfinite training loss.")
                     loss.backward()  # type: ignore[no-untyped-call]  # torch stub is unannotated
@@ -294,7 +303,13 @@ def main() -> None:
             if s.negative_sampling == "resample"
             else "negatives (Part A two_tower_train, fixed)"
         )
-        + "; NOT exact full-catalog softmax",
+        + "; NOT exact full-catalog softmax"
+        + (
+            f"; + additional term {s.aux_cell_weight} * CE over (l1, l3) cells via the Item "
+            "Tower cell embedding/bias"
+            if s.aux_cell_weight > 0
+            else ""
+        ),
         "selection": "min VALID full-catalog NLL (epoch 0 included)",
         "settings": s.__dict__,
         "runtime": {"python": platform.python_version(), "torch": torch.__version__},
