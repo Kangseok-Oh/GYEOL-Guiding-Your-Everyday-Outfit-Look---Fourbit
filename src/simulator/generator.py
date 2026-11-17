@@ -12,18 +12,36 @@ and deterministic Event IDs. Product/User/Event field definitions remain owned b
                  + like_cat_score·[페르소나 like_cat] + response_model.user_pref_l1·[선호 대분류]
                  + response_model.user_pref_l3·[선호 소분류] + new_product_score·[신상품]
                  + view_score + price.view - response_model.position_eta·ln(position)
+                 + response_model.popularity_view·s
+                 + response_model.user_pref_color_view·[선호 색상]
+                 + response_model.user_pref_price_view·[선호 가격대]
                  (position 항은 impression 경로만)
     cart     z = logit(transitions.view_to_cart) + cart_score + pref_l3_score.cart·[선호 소분류]
                  + price.cart
                  + response_model.cart_like_bonus·([페르소나 like_cat] + [선호 소분류])
+                 + response_model.popularity_cart·s
+                 + response_model.user_pref_color_cart·[선호 색상]
+                 + response_model.user_pref_price_cart·[선호 가격대]
     purchase z = logit(transitions.cart_to_purchase) + purchase_score
                  + pref_l3_score.purchase·[선호 소분류] + price.purchase
+                 + response_model.popularity_purchase·s
+                 + response_model.user_pref_color_purchase·[선호 색상]
+                 + response_model.user_pref_price_purchase·[선호 가격대]
+
+s는 상품 인기도 점수(H&M 실제 거래 수의 로그를 표준화, 평균 0)로, 같은 분류·가격대
+상품 사이에도 팔리는 정도의 차이를 만든다. simulator.yaml popularity 참고.
+시뮬레이터 전용 값이며 모델 피처가 아니다.
 
 사용자 선호 항(response_model.*)은 모든 페르소나에 같고, 페르소나는 behavior의 자기 항만 바꾼다.
 behavior.pref_l3_score는 "사용자 선호 소분류에 유독 강하게 반응하는" 페르소나(brand_loyal 등)를
 위한 추가 항이며, 공통 항에 더해진다. behavior.preferred_category_count로 그 페르소나의 선호
 소분류 개수를 customer 설정과 다르게 정할 수 있다.
 선호 대분류/소분류는 연령·성별로 정한 사용자 선호(_make_preferences)이다.
+선호 색상은 사용자마다 customer.preferred_color_count개를 카탈로그 색상 빈도^color_weight_power
+비율로 뽑는다(_make_color_preferences). 같은 분류 안에서도 사람마다 고르는 상품이 달라지게 한다.
+선호 가격대는 카탈로그 가격을 customer.price_band_count개 분위 구간으로 나눈 것 중 하나다
+(_make_price_preference). 페르소나 가격 점수(behavior.price)가 있으면 그 점수가 가장 높은
+구간에서만 고른다. 예: 싼 상품을 선호하는 페르소나에게 비싼 가격대가 선호로 붙지 않는다.
 price: price <= price.cheap_max 이면 cheap 점수, price >= price.expensive_min 이면 expensive 점수
        (0이면 그 조건 미사용).
 """
@@ -33,18 +51,25 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 
-from src.common.config import get_config, get_path, get_simulator_config
+from src.common.config import PROJECT_ROOT, get_config, get_path, get_simulator_config
 from src.common.seed import derive_seed, make_rng
 from src.contracts.schemas import Event, EventType, Persona, Product, User
-from src.simulator.catalog import load_catalog, preferences_fingerprint
+from src.simulator.catalog import (
+    load_catalog,
+    load_popularity,
+    popularity_fingerprint,
+    popularity_scores,
+    preferences_fingerprint,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +125,21 @@ def to_aware_datetime(value: Any, tz: ZoneInfo) -> datetime:
     return dt.astimezone(tz)
 
 
+def _epoch_us(value: datetime) -> int:
+    """timezone-aware datetime → epoch 마이크로초 (등록 후 경과 시간 비교용)."""
+    return int(pd.Timestamp(value).value // 1_000)
+
+
+def _sigmoid_array(score: np.ndarray) -> np.ndarray:
+    """큰 음수에서 오버플로가 없는 sigmoid (배열)."""
+    out = np.empty_like(score, dtype=np.float64)
+    pos = score >= 0
+    out[pos] = 1.0 / (1.0 + np.exp(-score[pos]))
+    e = np.exp(score[~pos])
+    out[~pos] = e / (1.0 + e)
+    return out
+
+
 class SyntheticUserSimulator:
     """Generate deterministic synthetic users and recommendation-response events."""
 
@@ -113,6 +153,7 @@ class SyntheticUserSimulator:
         *,
         id_namespace: IdNamespace = "live",
         run_started_ms: int | None = None,
+        popularity_counts: Mapping[str, int] | None = None,
     ) -> None:
         """
         id_namespace:
@@ -120,6 +161,8 @@ class SyntheticUserSimulator:
             "batch" 배치 로그 생성. 시드 고정 재현을 위해 1부터 순번을 매긴다.
         run_started_ms:
             live ID 구간을 정하는 실행 시작 시각(epoch ms). 테스트용으로만 지정한다.
+        popularity_counts:
+            상품별 거래 수. 주지 않으면 simulator.yaml popularity.path에서 읽는다.
         """
         if id_namespace not in ("batch", "live"):
             raise ValueError(f"id_namespace는 'batch' 또는 'live'여야 합니다: {id_namespace!r}")
@@ -153,6 +196,7 @@ class SyntheticUserSimulator:
         self._last_session: dict[str, tuple[str, datetime]] = {}
         self._users: dict[str, User] = {}
         self._preferences: dict[str, dict[str, Any]] = {}
+        self._color_choice: tuple[list[str], np.ndarray] | None = None
 
         self.products = list(products) if products is not None else self._load_products()
         if not self.products:
@@ -175,6 +219,17 @@ class SyntheticUserSimulator:
         )
         self.response_model = self._parse_response_model()
         self.position_eta = self.response_model["position_eta"]
+        popularity = self._parse_popularity()
+        self.popularity_config = popularity
+        counts = (
+            popularity_counts
+            if popularity_counts is not None
+            else self._load_popularity(popularity["path"])
+        )
+        # 상품별 인기도 점수 s (카탈로그 기준 평균 0, [-clip, clip])
+        self.popularity = popularity_scores(
+            self.products, counts, alpha=popularity["alpha"], clip=popularity["clip"]
+        )
         # 각 단계 점수의 시작값 (모든 효과가 0일 때의 확률 = transitions 값)
         self.base_logits = {
             "impression_view": self._logit(self.transitions["impression_to_view"]),
@@ -184,6 +239,7 @@ class SyntheticUserSimulator:
         }
         self.behaviors = self._parse_behaviors()
         self.like_products, self._liked_ids = self._build_like_index()
+        self._build_item_arrays()
         self._create_users()
 
     # ------------------------------------------------------------------ setup
@@ -194,6 +250,24 @@ class SyntheticUserSimulator:
         같은 시드라도 사용자 선호가 달라진다.
         """
         return load_catalog(get_path("products", self.config), self.sim_end(), self.timezone)
+
+    def _load_popularity(self, path: Path) -> dict[str, int]:
+        """상품별 거래 수 (scripts.build_item_popularity 결과)."""
+        return load_popularity(path)
+
+    def _parse_popularity(self) -> dict[str, Any]:
+        path = Path(str(self._required(["popularity", "path"])))
+        alpha = self._check_score(self._required(["popularity", "alpha"]), "popularity.alpha")
+        clip = self._check_score(self._required(["popularity", "clip"]), "popularity.clip")
+        if alpha < 0:
+            raise SimulatorConfigError(f"popularity.alpha는 0 이상이어야 합니다: {alpha}")
+        if clip <= 0:
+            raise SimulatorConfigError(f"popularity.clip은 0보다 커야 합니다: {clip}")
+        return {
+            "path": path if path.is_absolute() else PROJECT_ROOT / path,
+            "alpha": alpha,
+            "clip": clip,
+        }
 
     def _validate_config(self) -> None:
         scale = self.sim_config.get("scale", {})
@@ -279,7 +353,8 @@ class SyntheticUserSimulator:
         if not isinstance(cfg, dict):
             raise SimulatorConfigError(
                 "response_model 설정이 필요합니다 "
-                "(user_pref_l1, user_pref_l3, cart_like_bonus, position_eta)."
+                "(user_pref_l1, user_pref_l3, cart_like_bonus, position_eta, "
+                "popularity_view, popularity_cart, popularity_purchase)."
             )
         out = {
             "user_pref_l1": self._check_score(
@@ -295,6 +370,21 @@ class SyntheticUserSimulator:
                 cfg.get("position_eta", 0.0), "response_model.position_eta"
             ),
         }
+        for stage in REACTION_STAGES:
+            key = f"user_pref_price_{stage}"
+            out[key] = self._check_score(
+                self._required(["response_model", key]), f"response_model.{key}"
+            )
+        for stage in REACTION_STAGES:
+            key = f"user_pref_color_{stage}"
+            out[key] = self._check_score(
+                self._required(["response_model", key]), f"response_model.{key}"
+            )
+        for stage in REACTION_STAGES:
+            key = f"popularity_{stage}"
+            out[key] = self._check_score(
+                self._required(["response_model", key]), f"response_model.{key}"
+            )
         if out["position_eta"] < 0:
             raise SimulatorConfigError("response_model.position_eta는 0 이상이어야 합니다.")
         return out
@@ -527,6 +617,10 @@ class SyntheticUserSimulator:
             )
             self._users[user_id] = user
             self._preferences[user_id] = self._make_preferences(age_group, gender, persona_name)
+            self._preferences[user_id]["colors"] = self._make_color_preferences(user_id)
+            self._preferences[user_id]["price_band"] = self._make_price_preference(
+                user_id, persona_name
+            )
 
     def _make_preferences(
         self, age_group: str, gender: str, persona: str | None = None
@@ -566,6 +660,105 @@ class SyntheticUserSimulator:
         chosen = self.rng.choice(l3_values, size=n, replace=False).tolist() if n else []
         return {"category_l1": preferred_l1, "category_l3": frozenset(chosen)}
 
+    def _color_weights(self) -> tuple[list[str], np.ndarray]:
+        """선호 색상 뽑기 가중치 = 카탈로그 색상 빈도^color_weight_power (합 1)."""
+        if self._color_choice is None:
+            power = self._check_score(
+                self._required(["customer", "color_weight_power"]), "customer.color_weight_power"
+            )
+            counts = Counter(p.color for p in self.products)
+            colors = sorted(counts)
+            weights = np.array([counts[c] ** power for c in colors], dtype=np.float64)
+            self._color_choice = (colors, weights / weights.sum())
+        return self._color_choice
+
+    def _price_band_of(self, price: Any) -> int:
+        """가격 → 가격대 번호 (0부터). 가격이 없거나 숫자가 아니면 -1."""
+        try:
+            value = float(price)
+        except (TypeError, ValueError):
+            return -1
+        if not np.isfinite(value):
+            return -1
+        raw = int(np.searchsorted(self._price_edges, value, side="right"))
+        return int(self._price_band_map[raw])
+
+    def _setup_price_bands(self) -> None:
+        """카탈로그 가격 분위로 가격대를 나누고, 페르소나마다 고를 수 있는 가격대를 정한다."""
+        n_bands = int(self._required(["customer", "price_band_count"]))
+        if n_bands < 1:
+            raise SimulatorConfigError("customer.price_band_count는 1 이상이어야 합니다.")
+        prices = np.array(
+            [float(p.price) for p in self.products if self._price_band_input(p.price)],
+            dtype=np.float64,
+        )
+        if len(prices) == 0:
+            raise SimulatorConfigError("가격이 있는 상품이 없어 가격대를 나눌 수 없습니다.")
+        # 경계(구간 사이 n_bands-1개). 같은 가격이 많으면 경계가 겹치거나 빈 구간이 생기므로
+        # 겹친 경계는 하나로 합치고, 상품이 없는 구간은 빼서 번호를 다시 매긴다.
+        self._price_edges = np.unique(np.quantile(prices, np.linspace(0, 1, n_bands + 1)[1:-1]))
+        raw = np.searchsorted(self._price_edges, prices, side="right")
+        present = np.unique(raw)
+        # 원래 구간 번호 → 상품이 있는 구간 번호 (빈 구간은 바로 아래 구간으로)
+        band_map = np.zeros(len(self._price_edges) + 1, dtype=np.int64)
+        for b in range(len(band_map)):
+            band_map[b] = max(int(np.searchsorted(present, b, side="right")) - 1, 0)
+        self._price_band_map = band_map
+        bands = band_map[raw]
+        medians = [float(np.median(prices[bands == b])) for b in range(len(present))]
+        self.n_price_bands = len(present)
+        self._price_band_ranges = [
+            (
+                float(prices[bands == b].min()),
+                float(prices[bands == b].max()),
+            )
+            for b in range(len(medians))
+        ]
+        # 페르소나 가격 점수(단계 합)가 가장 높은 가격대만 허용. 점수가 모두 같으면 전부 허용.
+        self._persona_price_bands: dict[str, list[int]] = {}
+        for persona, behavior in self.behaviors.items():
+            totals = [sum(self._price_scores(behavior, m).values()) for m in medians]
+            best = max(totals)
+            self._persona_price_bands[persona] = [
+                b for b, total in enumerate(totals) if np.isclose(total, best)
+            ]
+
+    @staticmethod
+    def _price_band_input(price: Any) -> bool:
+        try:
+            return bool(np.isfinite(float(price)))
+        except (TypeError, ValueError):
+            return False
+
+    def _make_price_preference(self, user_id: str, persona: str) -> int:
+        """사용자 선호 가격대 (번호). 페르소나가 허용한 가격대 중 균등하게 하나.
+
+        사용자마다 따로 만든 난수로 뽑아, 분류·색상 선호의 난수 흐름에 영향을 주지 않는다.
+        """
+        allowed = self._persona_price_bands[persona]
+        rng = make_rng(f"price_preference:{user_id}", self._base_seed)
+        return int(allowed[int(rng.integers(0, len(allowed)))])
+
+    def price_band_range(self, band: int) -> tuple[float, float]:
+        """가격대의 카탈로그 최저·최고 가격 (설명·검증용)."""
+        return self._price_band_ranges[band]
+
+    def _make_color_preferences(self, user_id: str) -> frozenset[str]:
+        """사용자 선호 색상.
+
+        사용자마다 따로 만든 난수로 뽑아, 분류 선호를 만드는 난수 흐름에 영향을 주지 않는다.
+        """
+        count_cfg = self._required(["customer", "preferred_color_count"])
+        low, high = int(count_cfg["min"]), int(count_cfg["max"])
+        if low < 0 or high < low:
+            raise SimulatorConfigError("customer.preferred_color_count 범위가 잘못되었습니다.")
+        colors, weights = self._color_weights()
+        rng = make_rng(f"color_preference:{user_id}", self._base_seed)
+        n = min(len(colors), int(rng.integers(low, high + 1)))
+        if n == 0:
+            return frozenset()
+        return frozenset(str(c) for c in rng.choice(colors, size=n, replace=False, p=weights))
+
     # ------------------------------------------------------------- public api
     @property
     def users(self) -> list[User]:
@@ -579,10 +772,15 @@ class SyntheticUserSimulator:
             raise KeyError(f"시뮬레이터에 등록되지 않은 사용자입니다: {user_id}") from exc
 
     def preferences(self, user_id: str) -> dict[str, Any]:
-        """사용자의 선호 category_l1 / category_l3 (읽기 전용 복사본)."""
+        """사용자의 선호 category_l1 / category_l3 / 색상 (읽기 전용 복사본)."""
         self.user(user_id)
         pref = self._preferences[user_id]
-        return {"category_l1": pref["category_l1"], "category_l3": frozenset(pref["category_l3"])}
+        return {
+            "category_l1": pref["category_l1"],
+            "category_l3": frozenset(pref["category_l3"]),
+            "colors": frozenset(pref["colors"]),
+            "price_band": int(pref["price_band"]),
+        }
 
     def preferences_fingerprint(self, n_users: int | None = None) -> str:
         """사용자 선호(대분류·소분류)의 지문. 배치와 A/B 시뮬레이터가 같은지 비교할 때 쓴다.
@@ -594,6 +792,10 @@ class SyntheticUserSimulator:
         if n_users is not None:
             user_ids = user_ids[:n_users]
         return preferences_fingerprint({uid: self._preferences[uid] for uid in user_ids})
+
+    def popularity_fingerprint(self) -> str:
+        """상품 인기도 점수의 지문. 배치와 A/B 시뮬레이터가 같은 인기도를 쓰는지 비교한다."""
+        return popularity_fingerprint(self.popularity)
 
     def max_response_span(self, n_items: int) -> timedelta:
         """respond()/respond_to_search()가 now 이후로 만들 수 있는 최대 시간 폭."""
@@ -718,6 +920,161 @@ class SyntheticUserSimulator:
             raise ValueError(f"now 이후에 등록된 상품이 추천되었습니다: {future[:5]}")
         return ids
 
+    def _build_item_arrays(self) -> None:
+        """반응 점수 계산용 상품 속성 배열 (카탈로그 순서). _stage_logits가 쓴다."""
+        products = self.products
+        self._item_index = {p.product_id: i for i, p in enumerate(products)}
+        self._l1_code = {name: i for i, name in enumerate(sorted(self.by_l1))}
+        self._l3_code = {name: i for i, name in enumerate(sorted(self.by_l3))}
+        self._item_l1 = np.array([self._l1_code[p.category_l1] for p in products], dtype=np.int64)
+        self._item_l3 = np.array([self._l3_code[p.category_l3] for p in products], dtype=np.int64)
+        self._setup_price_bands()
+        self._item_price_band = np.array(
+            [self._price_band_of(getattr(p, "price", None)) for p in products], dtype=np.int64
+        )
+        self._color_code = {name: i for i, name in enumerate(sorted({p.color for p in products}))}
+        self._item_color = np.array([self._color_code[p.color] for p in products], dtype=np.int64)
+        self._item_popularity = np.array(
+            [self.popularity[p.product_id] for p in products], dtype=np.float64
+        )
+        registered = [self._registered_at(p) for p in products]
+        self._item_has_registered = np.array([r is not None for r in registered], dtype=bool)
+        self._item_registered_us = np.array(
+            [_epoch_us(r) if r is not None else 0 for r in registered], dtype=np.int64
+        )
+        self._new_window_us = int(self.new_item_window / timedelta(microseconds=1))
+        self._item_liked = {
+            persona: np.array([p.product_id in ids for p in products], dtype=bool)
+            for persona, ids in self._liked_ids.items()
+        }
+        # 페르소나별 단계별 가격 점수 (_price_scores와 같은 규칙)
+        self._item_price_terms: dict[str, dict[str, np.ndarray]] = {}
+        for persona, behavior in self.behaviors.items():
+            per_stage = {stage: np.zeros(len(products)) for stage in REACTION_STAGES}
+            for i, product in enumerate(products):
+                scores = self._price_scores(behavior, getattr(product, "price", None))
+                for stage in REACTION_STAGES:
+                    per_stage[stage][i] = scores[stage]
+            self._item_price_terms[persona] = per_stage
+
+    def _stage_logits(
+        self,
+        user: User,
+        idx: np.ndarray,
+        now: datetime,
+        position_terms: np.ndarray,
+        *,
+        entry: str,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """상품들(idx: 카탈로그 위치)의 view·cart·purchase 점수. 확률 = sigmoid(점수).
+
+        모듈 docstring의 식 그대로이며, 시뮬레이션(_reactions)과 확률 조회
+        (purchase_probabilities)가 같은 식을 쓰도록 여기 한 곳에만 둔다.
+        """
+        persona = user.persona.value
+        behavior = self.behaviors[persona]
+        preference = self._preferences[user.user_id]
+        rm = self.response_model
+        base_view = self.base_logits["search_view" if entry == "search" else "impression_view"]
+
+        liked = self._item_liked[persona][idx].astype(np.float64)
+        pref_l1_code = self._l1_code.get(preference["category_l1"], -1)
+        pref_l1 = (self._item_l1[idx] == pref_l1_code).astype(np.float64)
+        pref_l3_codes = [self._l3_code[n] for n in preference["category_l3"] if n in self._l3_code]
+        pref_l3 = np.isin(self._item_l3[idx], pref_l3_codes).astype(np.float64)
+        color_codes = [self._color_code[c] for c in preference["colors"] if c in self._color_code]
+        pref_color = np.isin(self._item_color[idx], color_codes).astype(np.float64)
+        pref_price = (self._item_price_band[idx] == preference["price_band"]).astype(np.float64)
+        age_us = _epoch_us(now) - self._item_registered_us[idx]
+        is_new = (
+            self._item_has_registered[idx] & (age_us >= 0) & (age_us <= self._new_window_us)
+        ).astype(np.float64)
+        price = self._item_price_terms[persona]
+        popularity = self._item_popularity[idx]
+
+        z_view = (
+            base_view
+            + behavior["like_cat_score"] * liked
+            + rm["user_pref_l1"] * pref_l1
+            + rm["user_pref_l3"] * pref_l3
+            + behavior["new_product_score"] * is_new
+            + behavior["view_score"]
+            + behavior["pref_l3_view"] * pref_l3
+            + price["view"][idx]
+            + position_terms
+            + rm["popularity_view"] * popularity
+            + rm["user_pref_color_view"] * pref_color
+            + rm["user_pref_price_view"] * pref_price
+        )
+        z_cart = (
+            self.base_logits["cart"]
+            + behavior["cart_score"]
+            + behavior["pref_l3_cart"] * pref_l3
+            + price["cart"][idx]
+            + rm["cart_like_bonus"] * (liked + pref_l3)
+            + rm["popularity_cart"] * popularity
+            + rm["user_pref_color_cart"] * pref_color
+            + rm["user_pref_price_cart"] * pref_price
+        )
+        z_purchase = (
+            self.base_logits["purchase"]
+            + behavior["purchase_score"]
+            + behavior["pref_l3_purchase"] * pref_l3
+            + price["purchase"][idx]
+            + rm["popularity_purchase"] * popularity
+            + rm["user_pref_color_purchase"] * pref_color
+            + rm["user_pref_price_purchase"] * pref_price
+        )
+        return z_view, z_cart, z_purchase
+
+    def preference_masks(self, user_id: str) -> dict[str, np.ndarray]:
+        """카탈로그 순서의 불리언 배열: 페르소나 like_cat, 선호 대분류, 선호 소분류, 선호 색상."""
+        user = self.user(user_id)
+        pref = self._preferences[user_id]
+        l3_codes = [self._l3_code[n] for n in pref["category_l3"] if n in self._l3_code]
+        color_codes = [self._color_code[c] for c in pref["colors"] if c in self._color_code]
+        return {
+            "like_cat": self._item_liked[user.persona.value].copy(),
+            "pref_l1": self._item_l1 == self._l1_code.get(pref["category_l1"], -1),
+            "pref_l3": np.isin(self._item_l3, l3_codes),
+            "pref_color": np.isin(self._item_color, color_codes),
+            "pref_price": self._item_price_band == pref["price_band"],
+        }
+
+    def purchase_probabilities(
+        self,
+        user_id: str,
+        product_ids: Sequence[str] | None,
+        now: datetime,
+        *,
+        position: float = 1,
+        entry: str = "impression",
+    ) -> np.ndarray:
+        """상품을 추천 목록 position위에 보여 줬을 때 view → cart → purchase까지 갈 확률.
+
+        respond()와 같은 식이며 무작위 추출은 하지 않는다. product_ids가 None이면 전체
+        카탈로그(self.products 순서). 등록 여부는 확인하지 않는다(호출하는 쪽이 거른다).
+        entry="search"이면 검색 결과로 보여 줬을 때의 확률이다(순위 점수 없음).
+        position은 평균 순위처럼 소수도 받는다.
+        """
+        if entry not in ("impression", "search"):
+            raise ValueError(f"entry는 'impression' 또는 'search'여야 합니다: {entry!r}")
+        user, now = self._check_request(user_id, now)
+        if position < 1:
+            raise ValueError(f"position은 1 이상이어야 합니다: {position}")
+        if product_ids is None:
+            idx = np.arange(len(self.products))
+        else:
+            idx = np.array([self._item_index[str(pid)] for pid in product_ids], dtype=np.int64)
+        position_term = 0.0 if entry == "search" else -self.position_eta * float(np.log(position))
+        z_view, z_cart, z_purchase = self._stage_logits(
+            user, idx, now, np.full(len(idx), position_term), entry=entry
+        )
+        probability: np.ndarray = (
+            _sigmoid_array(z_view) * _sigmoid_array(z_cart) * _sigmoid_array(z_purchase)
+        )
+        return probability
+
     def _reactions(
         self,
         user: User,
@@ -735,19 +1092,12 @@ class SyntheticUserSimulator:
         search 결과에는 순위가 없다.
         schemas.Event 규칙: view/cart/purchase는 product_id만 갖고 query·position은 None.
         """
-        persona = user.persona.value
-        behavior = self.behaviors[persona]
-        liked_ids = self._liked_ids[persona]
-        preference = self._preferences[user.user_id]
-        preferred_l1 = preference["category_l1"]
-        preferred_l3 = preference["category_l3"]
-        rm = self.response_model
         if entry == "search":
-            base_view = self.base_logits["search_view"]
-            position_terms = [0.0] * len(product_ids)
+            position_terms = np.zeros(len(product_ids))
         else:
-            base_view = self.base_logits["impression_view"]
-            position_terms = self.position_scores(len(product_ids))
+            position_terms = np.asarray(self.position_scores(len(product_ids)), dtype=np.float64)
+        idx = np.array([self._item_index[pid] for pid in product_ids], dtype=np.int64)
+        z_view, z_cart, z_purchase = self._stage_logits(user, idx, now, position_terms, entry=entry)
 
         events: list[Event] = []
         cursor = now
@@ -759,61 +1109,23 @@ class SyntheticUserSimulator:
             )
             return cursor
 
-        for product_id, position_term in zip(product_ids, position_terms, strict=True):
-            product = self.product_by_id[product_id]
-            liked = 1.0 if product_id in liked_ids else 0.0
-            pref_l1 = 1.0 if product.category_l1 == preferred_l1 else 0.0
-            pref_l3 = 1.0 if product.category_l3 in preferred_l3 else 0.0
-            registered_at = self._registered_at(product)
-            is_new = (
-                1.0
-                if registered_at is not None
-                and timedelta(0) <= now - registered_at <= self.new_item_window
-                else 0.0
-            )
-            price_scores = self._price_scores(behavior, getattr(product, "price", None))
-
-            z_view = (
-                base_view
-                + behavior["like_cat_score"] * liked
-                + rm["user_pref_l1"] * pref_l1
-                + rm["user_pref_l3"] * pref_l3
-                + behavior["new_product_score"] * is_new
-                + behavior["view_score"]
-                + behavior["pref_l3_view"] * pref_l3
-                + price_scores["view"]
-                + position_term
-            )
-            if rng.random() >= self._sigmoid(z_view):
+        # 상품 순서대로 view → cart → purchase를 차례로 뽑는다 (난수 소비 순서가 결과를 정한다)
+        for i, product_id in enumerate(product_ids):
+            if rng.random() >= self._sigmoid(float(z_view[i])):
                 continue
             events.append(
                 self._make_event(
                     user.user_id, session_id, EventType.VIEW, advance(), product_id=product_id
                 )
             )
-
-            z_cart = (
-                self.base_logits["cart"]
-                + behavior["cart_score"]
-                + behavior["pref_l3_cart"] * pref_l3
-                + price_scores["cart"]
-                + rm["cart_like_bonus"] * (liked + pref_l3)
-            )
-            if rng.random() >= self._sigmoid(z_cart):
+            if rng.random() >= self._sigmoid(float(z_cart[i])):
                 continue
             events.append(
                 self._make_event(
                     user.user_id, session_id, EventType.CART, advance(), product_id=product_id
                 )
             )
-
-            z_purchase = (
-                self.base_logits["purchase"]
-                + behavior["purchase_score"]
-                + behavior["pref_l3_purchase"] * pref_l3
-                + price_scores["purchase"]
-            )
-            if rng.random() < self._sigmoid(z_purchase):
+            if rng.random() < self._sigmoid(float(z_purchase[i])):
                 events.append(
                     self._make_event(
                         user.user_id,

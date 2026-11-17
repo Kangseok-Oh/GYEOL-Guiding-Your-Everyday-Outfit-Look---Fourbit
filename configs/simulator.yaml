@@ -40,9 +40,19 @@ customer:
     F: 0.50
     M: 0.50
 
-  preferred_category_count:
+  preferred_category_count:     # 선호 소분류 수. 좁을수록 사람마다 사는 상품이 모여 추천 상한(Recall·NDCG)이 오른다
     min: 1
-    max: 3
+    max: 2
+
+  # 사용자 선호 색상 (같은 분류 안에서도 사람마다 고르는 상품이 달라지게 한다)
+  preferred_color_count:
+    min: 1
+    max: 2
+  color_weight_power: 0.2       # 선호 색상 뽑기 가중치 = 카탈로그 색상 빈도^power (1: 빈도 그대로, 0: 균등)
+  # 사용자 선호 가격대: 카탈로그 가격을 이 개수의 분위 구간으로 나눠 사용자마다 하나를 고른다.
+  # 페르소나 가격 점수(behavior.price)가 있으면 그 점수가 가장 높은 구간에서만 고른다
+  # (예: impulse_buyer는 2만 원 이하가 들어간 구간만).
+  price_band_count: 5
 
   # 나이대별 대분류 선택 확률.
   # gender_apparel은 성별에 따라 여성복 또는 남성복으로 치환한다.
@@ -180,8 +190,8 @@ transitions:
   view_to_cart: 0.30
   cart_to_purchase: 0.40
   search_session_ratio: 0.3
-  like_cat_exposure: 0.3        # 노출 목록 중 페르소나 like_cat 상품 비율 (배치 생성용)
-  random_exposure: 0.3          # 노출 목록 중 카탈로그 전체 무작위 비율 (나머지 = 사용자 선호 카테고리)
+  like_cat_exposure: 0.2        # 노출 목록 중 페르소나 like_cat 상품 비율 (배치 생성용)
+  random_exposure: 0.1          # 노출 목록 중 카탈로그 전체 무작위 비율 (나머지 = 사용자 선호 카테고리)
 
 # 모든 페르소나에 공통인 점수 (페르소나마다 사용자 선호 효과가 달라지지 않게 여기서만 정한다)
 response_model:
@@ -189,6 +199,36 @@ response_model:
   user_pref_l3: 1.0             # 사용자 선호 소분류 상품의 view 점수 (대분류 점수에 더해짐)
   cart_like_bonus: 0.3          # cart 점수 += 이 값 × ([페르소나 like_cat] + [사용자 선호 소분류])
   position_eta: 0.5             # view 점수 -= position_eta × ln(노출 순위). impression만, 1위는 0
+  # 사용자 선호 색상 점수: 단계 점수 += user_pref_color_<단계> × [선호 색상]
+  # 사람마다 다른 상품을 고르게 해 Recall과 Coverage를 함께 올린다.
+  user_pref_color_view: 2.0
+  user_pref_color_cart: 0.7
+  user_pref_color_purchase: 0.7
+  # 사용자 선호 가격대 점수: 단계 점수 += user_pref_price_<단계> × [선호 가격대]
+  user_pref_price_view: 1.0
+  user_pref_price_cart: 0.4
+  user_pref_price_purchase: 0.4
+  # 상품 인기도 점수: 단계 점수 += popularity_<단계> × s (s는 아래 popularity로 계산, 평균 0)
+  # 클수록 인기 상품이 더 팔려 Recall은 오르고 Coverage는 내려간다.
+  popularity_view: 0.35
+  popularity_cart: 0.15
+  popularity_purchase: 0.15
+
+# 상품별 인기도 (시뮬레이터 전용). 모델 피처가 아니며 products 스키마에도 넣지 않는다.
+# 모델은 학습 로그에서 인기를 배워야 한다.
+#   n = 상품의 H&M 실제 거래 수 (scripts.build_item_popularity가 path에 저장)
+#   p = log(1 + n + alpha),  s = (p - 평균) / 표준편차 를 [-clip, clip]으로 자름
+#   평균·표준편차는 시뮬레이터 카탈로그(sim_end까지 등록된 상품) 기준이라 s의 평균은 0
+popularity:
+  transactions_file: transactions_train.csv   # paths.raw_dir 기준 H&M 거래 원본
+  path: data/processed/item_popularity.parquet  # product_id, n_transactions
+  alpha: 1.0                    # 거래 0건 상품의 바닥값 (클수록 인기 차이가 줄어듦)
+  clip: 3.0
+
+# 성능 상한·기준선 계산 (scripts.estimate_ceiling)
+ceiling:
+  history_smoothing: 1.0          # 로그 기준선: 사용자 이력의 소분류·색상 비율 평활 값 (이력이 적을 때 극단값 방지)
+  history_popularity_weight: 0.25 # 로그 기준선: 점수 += 이 값 × log(1 + 로그 인기)
 
 # 생성 결과 확인 기준. 배치가 generation_meta.json에 결과를 기록하고 벗어나면 경고한다.
 # 데이터 검증 기준 (scripts.generate_simulator_data_from_respond, scripts.validate_data)
