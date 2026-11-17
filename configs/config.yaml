@@ -40,8 +40,10 @@ search:
   pq_m: 64                     # (TBD) PQ 서브벡터 수. 임베딩 차원(768)의 약수
   image_batch_size: 32         # (명세 권장)
   text_max_length: 64          # (팀) SigLIP 텍스트 최대 토큰 수 (학습 설정과 같게)
-  product_text_weight: 0.5     # (TBD) 상품 벡터 = 텍스트×w + 이미지×(1-w)
-  hybrid_text_weight: 0.5      # (TBD) 하이브리드 쿼리 = 텍스트×w + 이미지×(1-w)
+  cpu_precision: auto          # 쿼리 인코딩 연산 float32 | bfloat16 | auto (시작할 때 재서 빠른 쪽). 인덱스 빌드는 float32 고정
+  torch_threads: 0             # 쿼리 인코딩 torch 스레드 수. 0이면 torch 기본값. 컴퓨터별 값은 .env의 SEARCH_TORCH_THREADS로 덮어씀
+  product_text_weight: 0.5     # 상품 벡터 = 텍스트×w + 이미지×(1-w). valid에서 고름 (0.3~0.7 비교)
+  hybrid_text_weight: 0.6      # 하이브리드 쿼리 = 텍스트×w + 이미지×(1-w). valid에서 고름 (0.3~0.9 비교)
   fusion:                      # (팀) decisions.md "검색 결합". 텍스트 쿼리는 BM25+CLIP을 RRF로 결합
     enabled: true
     bm25_weight: 0.3           # valid에서 고름 (0.3~0.7 비교)
@@ -75,6 +77,29 @@ recommendation:
     trending_recent_days: 1      # (TBD) 트렌딩: 최근 구간
     trending_baseline_days: 7    # (TBD) 트렌딩: 비교 구간 (최근 구간 바로 앞)
     trending_min_score: 5.0      # (TBD) 최근 구간 가중 합이 이보다 작으면 트렌딩 제외
+
+two_tower:                     # (팀) Part C Stage 1 후보 생성. decisions.md "Two-Tower 학습·FAISS 설정"
+  embedding_dim: 16            # (팀) User/Item Tower 출력 차원 (FAISS 벡터는 bias 포함 +1)
+  price_buckets: 5             # (팀) 가격 분위 구간 수. 경계는 학습 카탈로그로 적합해 아티팩트에 저장
+  history_limit: 20            # (팀) User Tower 입력 최근 조회 수 (features.recent_views_limit와 같게)
+  train:                       # (팀) 1:4 랜덤 네거티브(data.negative_sampling.two_tower_ratio) 학습
+    learning_rate: 0.01
+    weight_decay: 1.0e-5
+    batch_size: 1024
+    max_epochs: 50
+    patience: 2                # VALID 손실이 이 epoch 수 동안 개선되지 않으면 중단
+    threads: 2                 # torch CPU 스레드 수 고정 (재현성)
+    negative_sampling: resample  # (팀) fixed = A 파일 그대로 | resample = epoch마다 균등 랜덤 1:4 재추출 (명세 8장 비율 유지)
+    objective: sampled_softmax   # (명세) sampled_softmax = 1:4 프로토콜 | exact_softmax = 전체 카탈로그 (실험, 팀 승인 전 사용 금지)
+  faiss:                       # (명세) Item 임베딩을 FAISS에 저장, 후보 300개 이상
+    index_type: hnsw           # hnsw (서빙) | flat (정확 검색, 평가 기준)
+    hnsw_m: 32
+    hnsw_ef_construction: 200
+    hnsw_ef_search: 512
+    search_k: 600              # FAISS 조회 수 (>= recommendation.candidate_n). 유효 후보가 모자라면 정확 검색으로 보충
+
+features:
+  recent_views_limit: 20       # (팀) FeatureUpdater recent_views 상한 (현재 D stub과 같은 값)
 
 evaluation:
   search_k: 10                 # (명세)

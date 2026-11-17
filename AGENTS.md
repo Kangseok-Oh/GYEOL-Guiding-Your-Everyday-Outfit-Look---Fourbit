@@ -15,7 +15,7 @@
 
 데이터 결정 사항:
 
-- 상품 카탈로그: H&M Personalized Fashion Recommendations에서 5만 건 샘플링
+- 상품 카탈로그: H&M Personalized Fashion Recommendations 상품 104,106건 (처음 정한 5만 건은 상품 수가 부족해 늘림, decisions.md "상품 카탈로그 출처")
 - 한국어화: 범주형 컬럼은 사전 매핑, `prod_name`·`detail_desc`만 LLM으로 1회 번역 후 결과 CSV 사용
 - 행동 로그: 시뮬레이터로 생성 (impression 이벤트 포함)
 

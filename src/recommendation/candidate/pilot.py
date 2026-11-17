@@ -63,8 +63,8 @@ class PilotSettings:
                     raise ValueError(f"{key} must be finite and nonnegative")
             elif key not in {"archive", "seed"} and (not math.isfinite(value) or value <= 0):
                 raise ValueError(f"{key} must be finite and positive")
-        if self.seed != 42:
-            raise ValueError("This controlled experiment requires seed 42")
+        if self.seed != get_seed():
+            raise ValueError("This controlled experiment requires the configured seed")
         if math.ceil(self.train_rows / self.batch_size) * self.epochs > self.max_steps:
             raise ValueError(
                 "Requested epochs exceed max_steps; reduce rows/epochs or raise budget"
