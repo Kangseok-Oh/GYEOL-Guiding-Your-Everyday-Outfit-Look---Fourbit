@@ -85,10 +85,12 @@ def write_v2(
     if index.ntotal != len(table) or index.d != tower.dim + 1:
         raise ValueError("FAISS index does not match the item table.")
     version_dir.mkdir(parents=True, exist_ok=False)
-    (version_dir / "vocab.json").write_text(json.dumps(vocab.to_json(), ensure_ascii=False))
+    (version_dir / "vocab.json").write_text(
+        json.dumps(vocab.to_json(), ensure_ascii=False), encoding="utf-8"
+    )
     np.savez(version_dir / "weights.npz", allow_pickle=False, **dict(weights))
     np.save(version_dir / "item_vectors.npy", item_vectors, allow_pickle=False)
-    (version_dir / "item_ids.json").write_text(json.dumps(table.ids))
+    (version_dir / "item_ids.json").write_text(json.dumps(table.ids), encoding="utf-8")
     faiss_v2.write_index(index, version_dir / "index.faiss")
     artifact = {
         "format_version": FORMAT_VERSION,
