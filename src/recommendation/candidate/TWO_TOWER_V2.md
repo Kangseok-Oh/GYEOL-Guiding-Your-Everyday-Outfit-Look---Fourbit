@@ -5,6 +5,133 @@ Recall@300 measured with Part A's `src/evaluation/metrics.py` (PR #60). **Not ac
 `models/two_tower/CURRENT` does not exist; activation needs explicit team approval.**
 TEST was never read.
 
+## 2026-11-17: neural baseline v4 = v2 + auxiliary cell-prediction loss (Nov-17 data)
+
+Status: trained once on full TRAIN, evaluated on VALID exactly once, packaged as
+`models/two_tower/v4` (format_version 2, gitignored). **Not activated** (CURRENT untouched).
+TEST never read. The sections below this one describe the earlier Nov-12/16 data and runs.
+
+### 1. Why the 1:4 objective alone underperformed (TRAIN-only holdout diagnosis)
+Holdout = TRAIN events from the 8/9 time quantile (2019-09-27) to `train_end`.
+- The objective was saturated: the positive outscored its 4 uniform random negatives 94% of
+  the time (mean margin +5.0), yet its median full-catalog rank was 1,230 (hit@300 26%).
+- Uniform negatives share the positive's (l1, l3) cell only 0.8% of the time (a viewed cell
+  3.6%), so the loss gave almost no gradient for ranking the user's own cells above
+  neighbouring ones.
+- Result: only 47% of the Top-300 fell in the user's viewed cells (V2 heuristic 94%;
+  71% of actual purchases are in viewed cells), spread over ~20 cells. A 5-item single-cell
+  history put only 21% of its Top-300 in that cell (achievable 57%).
+- Ruled out: history encoding (masking/pooling correct; history dominates the user vector,
+  cosine 0.95), profile domination, training on history-only examples (no gain), and FAISS
+  for the old model (larger efSearch did not change its recall).
+
+### 2. The auxiliary cell-prediction loss
+`loss = sampled_softmax_1to4 + aux_cell_weight * CE(softmax_c(u . E_cell[c] + b_cell[c]), cell(positive))`
+- `u` is the unchanged User Tower output; `E_cell`, `b_cell` are the Item Tower's own (l1, l3)
+  cell embedding and bias (`item_emb[2]`, `item_bias[2]`); softmax over all known cells
+  (344 on the Nov-17 catalog; UNKNOWN row excluded). Code: `TwoTowerV2.cell_logits`,
+  `model_v2.aux_cell_loss`, `train_v2.aux_term`; weight `two_tower.train.aux_cell_weight`.
+- It teaches the user vector to point at the purchased cell against every cell, in exactly
+  the geometry FAISS retrieves with.
+
+### 3. Changed vs preserved
+| Changed (v4 run) | Preserved |
+|---|---|
+| + additional training term, weight 1.0 | primary loss: sampled softmax, 1 positive + 4 uniform random negatives redrawn each epoch (명세 8장) |
+| embedding dim 16 -> 32 (run override `--dim 32`) | all inputs: last 20 views + age, gender; l1, l2, cell, colour, price bucket, z-price |
+| epoch selection on a TRAIN-only holdout (`train_v2_holdout.py`), not on VALID | no new parameters; same weight names, artifact format 2, loader, FAISS HNSW, offline item vectors |
+| packaged with HNSW efSearch 2048 (stored in its `artifact.json`) | seed `get_seed()` = 42, lr, batch, weight decay, history 20; no persona / hidden popularity |
+
+`configs/config.yaml` is **not** changed by this work: the shared defaults stay
+`embedding_dim: 16`, `hnsw_ef_search: 512`, no `aux_cell_weight` (= 0, previous behaviour).
+The v4 values are explicit, recorded run overrides (`train_v2_holdout --dim/--aux-weight`,
+`package_v2 --hnsw-ef-search`). Making them the defaults is a separate shared-config proposal.
+
+Selection (TRAIN holdout only, PM-warm Recall@300, exact search; predeclared grid in
+`PROTOCOL_aux.md`): baseline 0.2573; weight 0.25/dim 16 0.3189; 1/16 0.3007; 4/16 0.3109;
+**1/32 0.3190 (selected)**; paired gain vs baseline +0.062 [0.037, 0.086]; viewed-cell share
+0.45 -> 0.67. efSearch on the holdout: 512 0.292, 1024 0.300, 2048 0.308 (p95 11 ms),
+exact 0.319. Then full-TRAIN retrain for 17 epochs (the inner-selected count; "epoch 0" in
+the log is the untrained evaluation); hashes frozen before the single VALID run.
+
+### 4-6. Frozen VALID result (single evaluation; experiment evidence, not re-run here)
+Snapshot at `train_end` (2019-10-10 23:15:14 KST): history = TRAIN events only, relevant =
+VALID purchases up to `valid_end`, 94,701 eligible items (registered by `train_end`), k = 300,
+scored only with `src/evaluation/metrics.py` (`recall_at_k`, `coverage`). TEST never read.
+Cohorts (event counts strictly before `train_end`):
+- **PM-warm** = >= 5 view/cart/purchase events (search and impressions excluded): 873 of
+  1,433 VALID purchasers. **PM-cold** = the other 560 (487 of them have no usable view
+  history, so Stage 1 returns [] by contract and Part D's cold-start path serves them).
+- Part D's routing (`n_events_total >= 5`, counts search too): 874 users, 0.3032 at 512.
+
+**Primary comparison = HNSW efSearch 512**: the shared config value, and the setting the
+previous Two-Tower (v2 retrained on Nov-17 data, `v2_full_e22`) was evaluated with.
+`PROTOCOL_aux.md` had declared efSearch 2048 the primary number before VALID; both are
+reported from the same single VALID pass, nothing was selected on VALID.
+
+| Recall@300 (VALID) | Two-Tower v4 | previous Two-Tower | V2X heuristic |
+|---|---:|---:|---:|
+| **PM-warm 873, HNSW efSearch 512 (primary, apples to apples)** | **0.3035** [0.279, 0.329] | **0.2486** [0.226, 0.272] | 0.3724 |
+| PM-warm 873, HNSW efSearch 2048 (packaged artifact) | 0.3148 [0.290, 0.341] | not run | |
+| PM-warm 873, exact (FlatIP) | 0.3187 [0.293, 0.345] | 0.2648 [0.241, 0.290] | |
+| PM-cold 560, efSearch 512, generator only | 0.0280 | 0.0254 | |
+| All 1,433, efSearch 512, generator only | 0.1958 | 0.1614 | 0.2415 |
+| All 1,433, efSearch 2048, generator only | 0.2026 | | |
+| All 1,433, efSearch 2048, + cell-popularity fallback | 0.2333 | | 0.2723 |
+
+- Paired vs the previous Two-Tower (same 873 users, exact): +0.054 [0.032, 0.076]
+  (`auxD_vs_v2_paired_VALID_exact.json`). A paired delta at efSearch 512 was not saved;
+  it is not recomputed here (no second VALID pass).
+- vs V2X (view-history heuristic, not a Two-Tower): -0.069 at 512, -0.058 at 2048.
+- **0.30 is reached on VALID PM-warm users only**, by the point estimate; at efSearch 512
+  the 95% bootstrap CI lower bound (0.279) is below 0.30 (2048: 0.290). It is **not shown
+  on TEST** (never read) and **not on all users** (0.1958 at 512). Which population the
+  0.30 target applies to is a team / Part A decision.
+- p95 `generate()` 1.4 ms at efSearch 512, 5.8 ms at 2048; HNSW vs exact Top-300 overlap
+  0.851 (512) / 0.904 (2048); candidate coverage 0.44.
+
+### 7. Configuration and artifact requirements
+- Shared config: unchanged (see 3). Serving does not need it for v4: dim comes from the
+  weights and FAISS settings from the artifact's `artifact.json`, so v1-v3 and v4 coexist.
+- **The packaged v4 artifact serves at efSearch 2048** (its `artifact.json`); the 512 row
+  above is the same weights and item vectors with the config index (`index_hnsw_ef512.faiss`,
+  kept in the experiment folder, sha256 `1822be43...310f`). Choosing which efSearch v4 is
+  served with is part of the activation decision.
+- Artifact `models/two_tower/v4` (bundle `two_tower_v4.tar.gz`, RUNBOOK 1): built by
+  `package_v2` from the frozen run `auxD_full_e17`. Its item vectors, item ids and HNSW index
+  are byte-identical to those evaluated on VALID (efSearch 2048). Needs the Nov-17
+  `products.parquet` (the loader rejects catalog drift) and `users.parquet`.
+- Known metadata defect: v4 `meta.json` has `params.aux_cell_weight: null` (the packager
+  read a key the experiment trainer did not write). The true value 1.0 is in the frozen
+  `report.json` (`aux_weight`, sha256 `af40ca2b...e654`) and `additional_training_term`.
+  `package_v2` is fixed for future versions; v4 is left byte-unchanged (hashes recorded).
+- `meta.json` `data.valid_end` = VALID end, so Part D's offline runner loads it only with
+  `as_of >= valid_end` (decisions.md "오프라인 러너 시점 고정").
+
+### 8. Reproducibility (TRAIN only; no metric computed, VALID/TEST never read)
+- `train_v2_holdout full <archive> <dir> --epochs 17 --dim 32 --aux-weight 1.0` (this repo,
+  Windows CPU, 737 s) reproduced the frozen run bit for bit: `weights.npz`
+  `2f4c61d5e64b2a8ddd77d909e56180504c5e9520de2ef12e945687617d16929c`, `checkpoint.pt`
+  `b752fff70eeb7dfc218b0cbe1410b7ad7e273227db2959377713b14afefdc8c7`, `vocab.json`
+  `f716023450568c1e6b03175942998bbdac1d1f63fd1a7bcf73eba06b216061c3`, identical per-epoch
+  losses. Determinism relies on `set_seed(..., deterministic_torch=True)` and 2 torch threads;
+  another CPU/OS may differ in the last bits.
+- `package_v2 --hnsw-ef-search 2048` on that run reproduced the bundle's `index.faiss`,
+  `item_vectors.npy`, `item_ids.json`, `vocab.json`, `weights.npz` byte for byte
+  (`artifact.json` / `meta.json` differ only in provenance, timestamps and the fixed
+  `aux_cell_weight: 1.0`).
+
+### 9. Integration checks (no metrics; separate from the VALID evidence)
+- Unit/integration tests: `tests/test_two_tower_aux.py` (aux term, trainer overrides),
+  `tests/test_package_v2.py`, plus the existing Two-Tower, FAISS, loader, ModelSet,
+  cold-start and empty-candidate suites.
+- `package_v2` round trip on v4 (TRAIN-only FeatureStore): ModelSet loads v4; ModelSet and
+  direct Top-300 identical and deterministic; 300 candidates for history users, all
+  registered by `train_end`; [] without history; p95 6.3 ms; 0 exact fallbacks.
+- Part D pipeline (`OfflineRunner` -> `StagedRecommender`, temporary config/models dir,
+  TRAIN events only): warm users' Stage-1 trace = v4 Top-300 exactly, 50 items returned;
+  users with 1-4 and 0 events routed to cold start (popular / trending / new_item).
+
 ## What the specification asks (명세 4.3 Stage 1, 8장) and what is implemented
 | Requirement | Implementation |
 |---|---|

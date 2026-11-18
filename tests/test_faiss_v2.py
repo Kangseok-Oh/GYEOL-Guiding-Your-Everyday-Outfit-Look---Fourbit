@@ -285,7 +285,8 @@ def test_serving_modules_never_import_torch() -> None:
     code = (
         "import sys; import src.recommendation.candidate.artifacts_v2, "
         "src.recommendation.candidate.retrieval_v2, src.recommendation.candidate.loader, "
-        "src.recommendation.candidate.build_v2; print('torch' in sys.modules)"
+        "src.recommendation.candidate.build_v2, src.recommendation.candidate.package_v2; "
+        "print('torch' in sys.modules)"
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False"

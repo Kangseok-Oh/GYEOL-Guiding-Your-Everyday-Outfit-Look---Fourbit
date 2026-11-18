@@ -31,6 +31,10 @@ class TrainSettings:
     negative_ratio: int
     negative_sampling: NegativeSampling = "fixed"
     objective: Objective = "sampled_softmax"
+    # Additional training term (TWO_TOWER_V2.md "Auxiliary cell-prediction loss"):
+    # aux_cell_weight * CE over (l1, l3) cells via the Item Tower's own cell embedding/bias.
+    # 0.0 = disabled (pre-aux behaviour). The primary 1:4 sampled softmax is never replaced.
+    aux_cell_weight: float = 0.0
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "TrainSettings":
@@ -50,7 +54,14 @@ class TrainSettings:
             negative_ratio=int(config["data"]["negative_sampling"]["two_tower_ratio"]),
             negative_sampling=_negative_sampling(train),
             objective=_objective(train),
+            aux_cell_weight=float(train.get("aux_cell_weight", 0.0)),
         )
+        if not settings.aux_cell_weight >= 0:  # also rejects NaN
+            raise ValueError("two_tower.train.aux_cell_weight must be >= 0.")
+        if settings.aux_cell_weight > 0 and settings.objective != "sampled_softmax":
+            raise ValueError(
+                "aux_cell_weight is an additional term for the sampled_softmax objective."
+            )
         positive = (
             settings.embedding_dim, settings.price_buckets, settings.history_limit,
             settings.batch_size, settings.max_epochs, settings.patience, settings.threads,
