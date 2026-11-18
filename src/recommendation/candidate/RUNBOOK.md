@@ -36,34 +36,34 @@ users. Reference V2 count retriever 0.1673. Details: `TWO_TOWER_V2.md`, `EVALUAT
 
 **v4 (Nov-17 data, archive sha256 `8383ab17f5a7242e9066edb6af6acc324b50e1b3dd0a405320382d47f4a63b4a`)**:
 single frozen VALID evaluation, PM-warm users (>= 5 view/cart/purchase before train_end, 873):
-**0.3035** [0.279, 0.329] at HNSW efSearch 512 (previous Two-Tower 0.2486 at 512), 0.3148 at
-2048, 0.3187 exact; all 1,433 users 0.1958 (512). **0.30 holds on VALID PM-warm only** (point
+**0.3035** [0.279, 0.329] at HNSW efSearch 512 (previous Two-Tower 0.2486 at 512; the v4
+artifact and serving use 512), experimental only: 0.3148 at 2048, 0.3187 exact; all 1,433 users 0.1958 (512). **0.30 holds on VALID PM-warm only** (point
 estimate; CI lower bound below 0.30); not shown on TEST or all users. V2X heuristic (not a
 Two-Tower) 0.3724 on the same users. See `TWO_TOWER_V2.md` "2026-11-17".
 
 ### v4 bundle (shared Drive)
 Files in the Part C shared Drive folder (ask the Part C owner for the link):
-`two_tower_v4.tar.gz` and `MANIFEST.json` (entry `versions.v4`). Download both, then:
+`two_tower_v4_ef512.tar.gz` and `MANIFEST_v4_ef512.json` (entry `versions.v4`). Do not use
+the older `two_tower_v4.tar.gz` (efSearch 2048, experimental comparison only). Then:
 
 ```bash
-sha256sum two_tower_v4.tar.gz   # macOS: shasum -a 256
-# must print a0433762f230f388b339f86b1ece2dd7efa69ef1d722b21ad27eb963d1faec27
-tar -xzf two_tower_v4.tar.gz -C models/   # -> models/two_tower/v4/ (7 files, CURRENT untouched)
+sha256sum two_tower_v4_ef512.tar.gz   # macOS: shasum -a 256
+# must print d82c9510b5504cdd51899a0a70d3903e8b4cc19735d1b0a48df4c1d7f2edf7cb
+tar -xzf two_tower_v4_ef512.tar.gz -C models/   # -> models/two_tower/v4/ (7 files, CURRENT untouched)
 (cd models/two_tower/v4 && sha256sum -c -) <<'EOF'
-ccd478d72044baadbdd968508fb80fa0f508e9b4c2811bbac12f439d871410b1  artifact.json
-4051962a9848cdfe8441411a25c3310e17b0fb30d4f486f4461691ab50fbf729  index.faiss
+e314f2cd46c2b7d6572d2d112b0bb741e07735cecd71ec41a8520a0db25c5bc9  artifact.json
+1822be433024e544332b9d03f26a8247f2dbe8c4723e94fc33e49731eb18310f  index.faiss
 ad5582159e74fa85837995f6beabee9beb41e525c4b40212aae92b52dbe75211  item_ids.json
 e90aaa625086575f7be913fb9daf2fc5b6a2bb1026594d4279b92281bc8f062c  item_vectors.npy
-0246a8fbd5e90e1d62e925f7836598582be119ac7f7f3c27316b9052e1fe0d63  meta.json
+6b21294593a7827fe9071abb3ef2f6295e32ddbb25e714439a836d54c2995c22  meta.json
 d45a752d2ec438ee22df541fe82ee54f0f27b76500b40a9e532cd88dabee504b  vocab.json
 2f4c61d5e64b2a8ddd77d909e56180504c5e9520de2ef12e945687617d16929c  weights.npz
 EOF
 ```
 Identify it by `meta.json` `version: 4`, `params.run_dir: auxD_full_e17`, `params.epochs: 17`,
-`params.train.embedding_dim: 32`, `params.archive_sha256: 8383ab17...`; `artifact.json`
-`faiss.hnsw_ef_search: 2048` (the packaged index; the 512 comparison number uses the same
-vectors with the config index). `meta.json` `params.aux_cell_weight` reads `null` - a known
-packaging defect, the true value is 1.0 (`TWO_TOWER_V2.md` 7). v4 needs the **Nov-17**
+`params.train.embedding_dim: 32`, `params.aux_cell_weight: 1.0`, `params.archive_sha256:
+8383ab17...`; `artifact.json` `faiss.hnsw_ef_search: 512`. The packaged artifact reproduces
+VALID PM-warm Recall@300 0.3035 exactly (`TWO_TOWER_V2.md` 7). v4 needs the **Nov-17**
 `products.parquet` / `users.parquet` in `data/processed/` (the loader rejects catalog drift).
 
 ### Reproduce v4 from source (owner / reviewer; VALID and TEST never read)
@@ -75,7 +75,7 @@ uv run python -m src.recommendation.candidate.train_v2_holdout full <archive.zip
 sha256sum runs/v4_repro/weights.npz   # frozen: 2f4c61d5e64b2a8ddd77d909e56180504c5e9520de2ef12e945687617d16929c
 # 2. package (faiss, separate process): writes models/two_tower/v<N>, never overwrites
 uv run python -m src.recommendation.candidate.package_v2 --run-dir runs/v4_repro \
-    --archive <archive.zip> --version <unused N> --hnsw-ef-search 2048 --report runs/v4_pkg.json
+    --archive <archive.zip> --version <unused N> --report runs/v4_pkg.json   # config efSearch 512
 ```
 The epoch count 17 comes from `train_v2_holdout inner <archive> <dir> --dim 32 --aux-weight 1.0`
 (TRAIN-only holdout, `TWO_TOWER_V2.md` 3). Never package into an existing version directory;
@@ -142,7 +142,7 @@ Part D's `ModelSet` reloads on the next request; reverting CURRENT rolls back.
 
 ### Part D integration notes for v4
 - Nothing in serving code changes: `loader.load` dispatches `format_version: 2` to
-  `artifacts_v2.load_v2`; dim (32) comes from the weights, FAISS settings (efSearch 2048)
+  `artifacts_v2.load_v2`; dim (32) comes from the weights, FAISS settings (efSearch 512)
   from the artifact's `artifact.json`, not from `configs/config.yaml`.
 - Stage 1 returns [] for users without usable view history; Part D's cold-start rule
   (`n_events_total < 5`) and empty-candidate fallback serve them unchanged. Note the

@@ -7,8 +7,8 @@ opened. faiss + numpy only (never imports torch).
 1. Verify the run files against a frozen sha256 list (``--frozen-sha256``), if given.
 2. Item table + item vectors from the stored vocabulary/weights; HNSW index with
    two_tower.faiss from config (stored in artifact.json; serving reads it from there).
-   ``--hnsw-ef-search`` overrides efSearch for this artifact only (recorded in meta.json);
-   the frozen v4 bundle was built with 2048 (RUNBOOK.md).
+   ``--hnsw-ef-search`` overrides efSearch for this artifact only (recorded in meta.json;
+   experiments only - the v4 artifact uses the config value 512, RUNBOOK.md).
 3. Write a NEW models/two_tower/v<--version>/ via artifacts_v2.write_v2. CURRENT untouched.
    ModelMeta.metrics carries the frozen VALID report values verbatim (``--valid-report``),
    labelled as such; nothing is recomputed here.
@@ -18,7 +18,7 @@ opened. faiss + numpy only (never imports torch).
 
 Run: uv run python -m src.recommendation.candidate.package_v2 --run-dir <frozen run> \
          --archive <zip> --version 4 --frozen-sha256 <file> --valid-report <valid_result.json> \
-         --hnsw-ef-search 2048 --report <fresh>.json
+         --report <fresh>.json
 """
 
 import argparse

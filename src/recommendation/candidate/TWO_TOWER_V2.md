@@ -40,12 +40,13 @@ Holdout = TRAIN events from the 8/9 time quantile (2019-09-27) to `train_end`.
 | + additional training term, weight 1.0 | primary loss: sampled softmax, 1 positive + 4 uniform random negatives redrawn each epoch (명세 8장) |
 | embedding dim 16 -> 32 (run override `--dim 32`) | all inputs: last 20 views + age, gender; l1, l2, cell, colour, price bucket, z-price |
 | epoch selection on a TRAIN-only holdout (`train_v2_holdout.py`), not on VALID | no new parameters; same weight names, artifact format 2, loader, FAISS HNSW, offline item vectors |
-| packaged with HNSW efSearch 2048 (stored in its `artifact.json`) | seed `get_seed()` = 42, lr, batch, weight decay, history 20; no persona / hidden popularity |
+| (none: packaged with the config efSearch 512, stored in its `artifact.json`) | seed `get_seed()` = 42, lr, batch, weight decay, history 20; no persona / hidden popularity |
 
 `configs/config.yaml` is **not** changed by this work: the shared defaults stay
 `embedding_dim: 16`, `hnsw_ef_search: 512`, no `aux_cell_weight` (= 0, previous behaviour).
-The v4 values are explicit, recorded run overrides (`train_v2_holdout --dim/--aux-weight`,
-`package_v2 --hnsw-ef-search`). Making them the defaults is a separate shared-config proposal.
+The v4 training values are explicit, recorded run overrides (`train_v2_holdout --dim
+--aux-weight`). Making them the defaults is a separate shared-config proposal. efSearch is
+**512 for the v4 artifact and serving** (= config); 2048 is an experimental comparison only.
 
 Selection (TRAIN holdout only, PM-warm Recall@300, exact search; predeclared grid in
 `PROTOCOL_aux.md`): baseline 0.2573; weight 0.25/dim 16 0.3189; 1/16 0.3007; 4/16 0.3109;
@@ -64,20 +65,21 @@ Cohorts (event counts strictly before `train_end`):
   history, so Stage 1 returns [] by contract and Part D's cold-start path serves them).
 - Part D's routing (`n_events_total >= 5`, counts search too): 874 users, 0.3032 at 512.
 
-**Primary comparison = HNSW efSearch 512**: the shared config value, and the setting the
-previous Two-Tower (v2 retrained on Nov-17 data, `v2_full_e22`) was evaluated with.
+**Primary result = HNSW efSearch 512**: the shared config value, the setting of the packaged
+v4 artifact and serving, and the setting the previous Two-Tower (v2 retrained on Nov-17
+data, `v2_full_e22`) was evaluated with.
 `PROTOCOL_aux.md` had declared efSearch 2048 the primary number before VALID; both are
 reported from the same single VALID pass, nothing was selected on VALID.
 
 | Recall@300 (VALID) | Two-Tower v4 | previous Two-Tower | V2X heuristic |
 |---|---:|---:|---:|
 | **PM-warm 873, HNSW efSearch 512 (primary, apples to apples)** | **0.3035** [0.279, 0.329] | **0.2486** [0.226, 0.272] | 0.3724 |
-| PM-warm 873, HNSW efSearch 2048 (packaged artifact) | 0.3148 [0.290, 0.341] | not run | |
+| PM-warm 873, HNSW efSearch 2048 (experimental comparison only) | 0.3148 [0.290, 0.341] | not run | |
 | PM-warm 873, exact (FlatIP) | 0.3187 [0.293, 0.345] | 0.2648 [0.241, 0.290] | |
 | PM-cold 560, efSearch 512, generator only | 0.0280 | 0.0254 | |
 | All 1,433, efSearch 512, generator only | 0.1958 | 0.1614 | 0.2415 |
-| All 1,433, efSearch 2048, generator only | 0.2026 | | |
-| All 1,433, efSearch 2048, + cell-popularity fallback | 0.2333 | | 0.2723 |
+| All 1,433, efSearch 512, + cell-popularity fallback | 0.2266 | 0.1921 | 0.2723 |
+| All 1,433, efSearch 2048 (experimental), generator only | 0.2026 | | |
 
 - Paired vs the previous Two-Tower (same 873 users, exact): +0.054 [0.032, 0.076]
   (`auxD_vs_v2_paired_VALID_exact.json`). A paired delta at efSearch 512 was not saved;
@@ -93,18 +95,19 @@ reported from the same single VALID pass, nothing was selected on VALID.
 ### 7. Configuration and artifact requirements
 - Shared config: unchanged (see 3). Serving does not need it for v4: dim comes from the
   weights and FAISS settings from the artifact's `artifact.json`, so v1-v3 and v4 coexist.
-- **The packaged v4 artifact serves at efSearch 2048** (its `artifact.json`); the 512 row
-  above is the same weights and item vectors with the config index (`index_hnsw_ef512.faiss`,
-  kept in the experiment folder, sha256 `1822be43...310f`). Choosing which efSearch v4 is
-  served with is part of the activation decision.
-- Artifact `models/two_tower/v4` (bundle `two_tower_v4.tar.gz`, RUNBOOK 1): built by
-  `package_v2` from the frozen run `auxD_full_e17`. Its item vectors, item ids and HNSW index
-  are byte-identical to those evaluated on VALID (efSearch 2048). Needs the Nov-17
-  `products.parquet` (the loader rejects catalog drift) and `users.parquet`.
-- Known metadata defect: v4 `meta.json` has `params.aux_cell_weight: null` (the packager
-  read a key the experiment trainer did not write). The true value 1.0 is in the frozen
-  `report.json` (`aux_weight`, sha256 `af40ca2b...e654`) and `additional_training_term`.
-  `package_v2` is fixed for future versions; v4 is left byte-unchanged (hashes recorded).
+- **v4 artifact and serving use efSearch 512** (`artifact.json`; serving reads it from there).
+  Artifact `models/two_tower/v4` (bundle `two_tower_v4_ef512.tar.gz`, RUNBOOK 1): packaged
+  by `package_v2` with the config faiss settings from the frozen run `auxD_full_e17`
+  (training weights unchanged, no retraining). Its `index.faiss` (sha256 `1822be43...310f`),
+  item vectors and item ids are byte-identical to the efSearch-512 index evaluated on VALID.
+  Needs the Nov-17 `products.parquet` (the loader rejects catalog drift) and `users.parquet`.
+- Verified after packaging: the packaged v4 loaded through `loader.load` reproduces VALID
+  PM-warm (873) Recall@300 = 0.3035230635695564, exactly the frozen value (all 1,433 users
+  0.1958; 0 exact fallbacks; TEST not read). Experiment record
+  `runs/v4_ef512_packaged_VALID_verify.json` (verification only, nothing selected).
+- Superseded: an earlier packaging of the same weights at efSearch 2048 (`two_tower_v4.tar.gz`,
+  sha256 `a0433762...ec27`, its `meta.json` also recorded `aux_cell_weight: null`). It is
+  kept as an experimental comparison only and must not be served.
 - `meta.json` `data.valid_end` = VALID end, so Part D's offline runner loads it only with
   `as_of >= valid_end` (decisions.md "오프라인 러너 시점 고정").
 
@@ -116,10 +119,10 @@ reported from the same single VALID pass, nothing was selected on VALID.
   `f716023450568c1e6b03175942998bbdac1d1f63fd1a7bcf73eba06b216061c3`, identical per-epoch
   losses. Determinism relies on `set_seed(..., deterministic_torch=True)` and 2 torch threads;
   another CPU/OS may differ in the last bits.
-- `package_v2 --hnsw-ef-search 2048` on that run reproduced the bundle's `index.faiss`,
-  `item_vectors.npy`, `item_ids.json`, `vocab.json`, `weights.npz` byte for byte
-  (`artifact.json` / `meta.json` differ only in provenance, timestamps and the fixed
-  `aux_cell_weight: 1.0`).
+- `package_v2` (config efSearch 512) on the frozen run gives the v4 bundle's `index.faiss`
+  = VALID's `index_hnsw_ef512.faiss` byte for byte; HNSW construction is deterministic
+  (the experimental `--hnsw-ef-search 2048` packaging of the retrained run likewise matched
+  the VALID ef2048 index).
 
 ### 9. Integration checks (no metrics; separate from the VALID evidence)
 - Unit/integration tests: `tests/test_two_tower_aux.py` (aux term, trainer overrides),
