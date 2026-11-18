@@ -8,6 +8,9 @@ Objective: 명세 8장 - Part A's 1 positive : 4 uniform random negatives per pu
 Loss = softmax cross-entropy over the (1 + negatives) candidates of each example
 (sampled softmax with a uniform proposal). It is NOT the exact full-catalog softmax;
 full-catalog NLL is only computed as a VALID diagnostic/selection metric.
+Optional additional term (aux_cell_weight > 0): cell_logits(u) = u . E_cell + B_cell over
+every known (l1, l3) cell, scored with the Item Tower's OWN cell tables (item_emb[2],
+item_bias[2]); CE against the positive's cell. No new parameters, same export.
 Every row 0 is UNKNOWN (padding_idx: zero, no gradient).
 """
 
@@ -20,6 +23,7 @@ from src.recommendation.candidate.features_v2 import ITEM_FIELDS
 from src.recommendation.candidate.tower_np import WEIGHT_NAMES
 
 N_ITEM = len(ITEM_FIELDS)
+CELL_FIELD = ITEM_FIELDS.index("cell")
 
 
 def _tables(sizes: tuple[int, ...], dim: int) -> nn.ModuleList:
@@ -69,6 +73,15 @@ class TwoTowerV2(nn.Module):
         out: Tensor = self.user_proj(joined)
         return out
 
+    def cell_logits(self, user: Tensor) -> Tensor:
+        """[B, dim] -> [B, n_cells] scores over every known cell (UNKNOWN row 0 excluded),
+        using the Item Tower's own cell embedding and bias (no extra head)."""
+        emb_table, bias_table = self.item_emb[CELL_FIELD], self.item_bias[CELL_FIELD]
+        if not isinstance(emb_table, nn.Embedding) or not isinstance(bias_table, nn.Embedding):
+            raise TypeError("Expected nn.Embedding cell tables.")
+        out: Tensor = user @ emb_table.weight[1:].T + bias_table.weight[1:, 0]
+        return out
+
     def export(self) -> dict[str, NDArray[np.float32]]:
         """numpy weights under tower_np.WEIGHT_NAMES (float32, detached)."""
 
@@ -101,3 +114,12 @@ def sampled_softmax_loss(logits: Tensor, valid: Tensor) -> Tensor:
         raise ValueError("Column 0 must be a valid positive for every example.")
     masked = logits.masked_fill(~valid, float("-inf"))
     return (torch.logsumexp(masked, dim=1) - masked[:, 0]).mean()
+
+
+def aux_cell_loss(model: TwoTowerV2, user: Tensor, positive_fields: Tensor) -> Tensor:
+    """Additional training term: mean CE of the positive item's (l1, l3) cell among all
+    known cells, from the user vector. ``positive_fields`` = [B, 5] item fields."""
+    target = positive_fields[:, CELL_FIELD] - 1  # vocabulary row 0 is UNKNOWN
+    if bool((target < 0).any()):
+        raise ValueError("Every positive needs a known cell for the auxiliary loss.")
+    return nn.functional.cross_entropy(model.cell_logits(user), target)
