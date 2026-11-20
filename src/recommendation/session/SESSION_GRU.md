@@ -26,3 +26,23 @@ PYTHONHASHSEED=42 uv run python -m src.recommendation.session.train final --data
 - 설정은 `configs/config.yaml`의 `session_gru` 섹션이다(공용 설정 제안, 승인 필요). seed는 `get_seed()`다.
 - 실행 시간(CPU 4스레드): holdout 약 1.5분, final 약 2분.
 - 활성화(승인 후): `models/session_gru/CURRENT`에 `v1`을 쓴다. D `ModelSet.refresh()`가 session_gru와 그에 의존하는 two_tower를 다시 로드한다.
+
+## API 호환 (B·D 참고)
+
+- `session_context.session_interest`의 타입(`str | None`, `src/contracts/api.py`)은 그대로다. 대시보드·A/B 코드는 이 값을 읽지 않는다(2026-11-21 확인).
+- 활성화하면 **표시 형식과 의미가 바뀐다.**
+  - 지금(stub): 세션에서 가장 많이 본 **중분류**(예: "아우터")
+  - GRU: **다음 조회로 예측한 (대분류, 소분류)** 문자열(예: "여성복 / 상의")
+- 클릭이 없거나 모두 카탈로그에 없는 ID면 None이다(stub과 같다).
+- `interest()`·`encode()`는 아직 후보 생성·랭킹·재랭킹에 쓰이지 않는다. 장기·단기 결합은 decisions.md 미결이다.
+
+## v1 아티팩트 출처
+
+- 경로: `models/session_gru/v1` (git 제외, CURRENT 없음). 11/20 데이터(ZIP SHA-256 `aaabc2bd05b8993a1bfaf79aa1ba2f2ce64a2ea7c9e45b4043f7b6323e2ba3e9`), epoch 10.
+  - tensors.npz `eab33859c3d9dd10015cf264dd9d0d8ef5ed7c833bcba7957b64f37b4d3d88a5`
+  - artifact.json `ac838b192c26447f27428325a5ddf98aa2d562edb17cc7c856263ea604c6c26a`
+  - meta.json `e4c8074f69b15d4dc27f43564130819cad4e2c55503623af4199e0fed8e29e63`
+- `meta.git_commit`은 `c20c110`(기반 커밋)이다. 아티팩트를 커밋 전 작업 트리에서 만들었기 때문이다. 실제 코드는 커밋 `a7d5cfa`(이 브랜치)다.
+  - 작업 트리 파일과 커밋 내용이 같다. 줄 끝(CRLF/LF)만 다르다.
+  - 그 커밋 코드로 TRAIN만 다시 학습하면 vocabulary와 가중치 11개가 모두 비트 단위로 같다. VALID는 읽지 않았다.
+  - 아티팩트는 한 번 쓰면 고치지 않으므로 meta.json은 그대로 둔다(model_registry 계약).
