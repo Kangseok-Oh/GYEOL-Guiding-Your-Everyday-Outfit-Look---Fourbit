@@ -2,6 +2,8 @@
 
 작성 C, 2026-11-21. 결정 요약은 `docs/decisions.md` "DeepFM v2 랭킹".
 
+1~9장은 **11/17 데이터**(`models/deepfm/v1`) 기준이다. 11/20 데이터 결과·버전 계획·기각한 v3 실험은 10장에 있다.
+
 ## 1. 결과 요약
 
 | 지표 (metrics.py `auc`) | TRAIN | VALID (동결 후 1회) |
@@ -98,6 +100,10 @@ TRAIN의 마지막 20%를 시간순 holdout으로 두고, 앞 80%로 학습했�
 - 활성화 계획(승인 후): `models/deepfm/CURRENT`에 `v1`을 쓴다(임시 파일 + rename). 서빙 `ModelSet.refresh()`가 다시 로드한다. 롤백은 CURRENT를 지우면 stub으로 돌아간다.
 - `meta.data.valid_end = 2019-10-23 09:29:33+09:00`이므로, 오프라인 러너는 `as_of >= valid_end`일 때만 이 버전을 로드한다(D 가드, 테스트로 확인).
 - 체크섬은 `artifact.json`의 `tensors_sha256`이다. 로드할 때 검증한다.
+  - tensors.npz `4a4743f8b127a79211f770da732b97afecd7598e3c112e2e452936db720ad5e5`
+- `meta.git_commit` = `3e50f88`(로컬 커밋, push 전). 이 PR 브랜치에서는 그 커밋을 공용 설정 PR 위로 옮겨 `323fae9`가 됐다.
+  - 두 커밋의 차이는 `configs/config.yaml`의 `session_gru` 섹션뿐이고, DeepFM 소스는 같다.
+  - 같은 명령으로 다시 학습하면 tensors.npz가 비트 단위로 같다(확인함).
 
 ## 7. 런북
 
@@ -134,4 +140,49 @@ PYTHONHASHSEED=42 uv run python -m src.recommendation.ranking.train_v2 final --d
 - VALID AUC 0.6184로 목표 0.70 미달이다(상한 0.7215).
 - log loss는 metrics.py에 없어 학습 목적함수(torch BCE)로 보고했다. 공식 지표로 쓰려면 A가 metrics.py에 추가해야 한다.
 - cart·purchase 이력, 장기 선호는 FeatureStore 계약 밖이라 쓰지 않았다.
-- `meta.git_commit`은 아티팩트를 만든 커밋이다.
+- `meta.git_commit`의 의미는 6장을 본다.
+
+## 10. 11/20 데이터 결과와 버전 계획
+
+### 11/20 데이터 (A ZIP `Twotower-20261120T172845Z-1-001.zip`)
+
+- ZIP SHA-256: `aaabc2bd05b8993a1bfaf79aa1ba2f2ce64a2ea7c9e45b4043f7b6323e2ba3e9`
+- 분할 경계: train_end 2019-10-12 06:59:23+09:00, valid_end 2019-10-23 20:54:09+09:00
+- 무결성 확인(test 미사용):
+  - A `build_samples`로 랭킹 라벨이 완전히 재현된다.
+  - 현재 main 시뮬레이터의 반응 모델이 TRAIN 클릭률과 일치한다.
+  - `generation_meta.json`은 11/17 사본이라 갱신이 필요하다(A).
+- 설정·코드는 같고, epoch만 새 TRAIN 내부 holdout에서 다시 골랐다(4).
+
+| | TRAIN 내부 holdout | VALID (동결 후 1회) |
+|---|---|---|
+| AUC | 0.6240 | **0.6192** |
+| BCE | 0.5797 | 0.5873 |
+| 요청 단위 AUC | 0.6037 | 0.5992 |
+| 기준선 dense LR / 이력 휴리스틱 / 상품 CTR | 0.587 / 0.576 / 0.547 | 0.585 / 0.575 / 0.548 |
+
+- 시뮬레이터 진단 상한(엄밀한 상한 아님): VALID position 제외 0.7206, 포함 0.7382.
+- 11/17 모델(v1)을 11/20 VALID에 그대로 적용하면 0.6132다(전이 진단, 같은 데이터 비교 아님).
+- 서빙 호환:
+  - Two-Tower v4 Top-300 후보 50명을 채점했고 순서가 유지됐다.
+  - D `ModelSet`이 사본을 로드했다.
+  - 서빙·학습 점수 차이는 최대 5.6e-17, 후보 320개 p95 3.55ms.
+
+### 버전 계획
+
+- 11/20 실험 아티팩트는 `models/_experiments/nov20-experiment/deepfm/v1`에 있다(서빙 경로 밖).
+  - tensors.npz `b4d5669c44f045cf569ec8e09c1fc9e377c4b745502a9d6161d98acb7d30bd73`
+- **11/20을 공식 데이터로 정하면 `models/deepfm/v2`로 만든다.** `v1`(11/17)은 덮어쓰지 않는다.
+  - 버전 디렉터리 이름이 meta와 맞아야 해서 실험 폴더를 이름만 바꿀 수는 없다.
+  - 방법: 같은 명령을 `final --epochs 4 --version 2`로 실행한다(결정적이라 같은 가중치가 나와야 한다). 이 실행에서도 VALID 평가가 1회 기록된다.
+  - 이 작업과 CURRENT 활성화는 팀 승인 후에 한다.
+
+### 기각한 v3 실험 (최근 조회-후보 상호작용 피처 13개)
+
+- 사전 등록한 승격 기준:
+  - TRAIN holdout AUC +0.003 이상
+  - 요청 단위 부트스트랩 95% CI 하한 > 0
+  - 요청 단위 AUC 비감소
+- 결과: holdout 0.62299 vs v2 0.62404, 차이 95% CI [−0.0019, −0.0002]로 **실패**했다. VALID는 평가하지 않았다.
+- 코드는 이 PR에 넣지 않는다(로컬 `c/deepfm-history-interactions`만).
+- TRAIN 기간 장기 프로필(cart·purchase 포함) 피처도 학습·서빙 차이 때문에 holdout에서 오히려 나빠져(LR 0.553 < 0.587) 쓰지 않는다.
