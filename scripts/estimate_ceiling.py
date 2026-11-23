@@ -3,6 +3,7 @@
     uv run python -m scripts.estimate_ceiling                 # valid 구간 (튜닝은 valid로)
     uv run python -m scripts.estimate_ceiling --split test
     uv run python -m scripts.estimate_ceiling --model recall_at_300=0.12 hitrate_at_50=0.09
+    uv run python -m scripts.estimate_ceiling --users warm      # 모델이 추천하는 사용자만
 
 비교 기준 (모두 같은 정답·같은 지표 함수 src/evaluation/metrics.py)
   - 오라클(상한선): 시뮬레이터가 아는 정답 정보로 상품마다 "로그에서 이 사용자가 살 가능성"을
@@ -32,6 +33,16 @@
   - 추천 시점 as_of: 구간 시작 (valid → meta.json train_end, test → valid_end).
     as_of까지 등록된 상품만 추천할 수 있다. 그 뒤에 등록된 상품의 구매는 누구도 맞힐 수 없으며
     "도달 불가 구매"로 따로 보여 준다.
+  - 평가 사용자 (--users): spec(기본) | all | warm | cold.
+    spec은 팀 평가 기준이다. Recall@candidate_n은 Two-Tower 단계 지표라 warm 사용자만,
+    @recommend_k 지표(HitRate·NDCG·Coverage)는 최종 추천 결과라 cold를 포함한 전체 사용자로 잰다.
+    cold 사용자는 모델 대신 서빙의 cold start 폴백(ColdStartFallback: 인기·트렌딩 교차)을
+    받으므로, spec에서는 모든 비교 기준(오라클 포함)이 cold 사용자에게 그 폴백 목록을 쓴다.
+    all | warm | cold는 모든 지표를 같은 사용자로, 폴백 없이 잰다 (분석용).
+    cold는 as_of 이전 행동 이력이 recommendation.reranking.cold_start_min_events개 미만인
+    사용자다. 서빙의 cold start 판별(OnlineUserFeatures.n_events_total)과 같은 정의로,
+    impression을 뺀 search·view·cart·purchase를 센다. --history-without-search를 주면 search도
+    빼고 센다. cold 사용자는 모델 대신 cold start 폴백이 추천하므로 모델 평가는 warm으로 한다.
   - K: recall은 recommendation.candidate_n, 나머지는 evaluation.recommend_k.
     목표값은 evaluation.targets.
 
@@ -62,6 +73,7 @@ from src.common.config import get_config, get_path, get_simulator_config
 from src.contracts.popularity import PopularityParams
 from src.contracts.schemas import SplitMeta
 from src.evaluation.metrics import coverage, hit_rate_at_k, ndcg_at_k, recall_at_k
+from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.recommendation.reranking.popularity import popular_items
 from src.simulator.generator import SyntheticUserSimulator
 
@@ -97,6 +109,38 @@ def load_split_meta(splits_dir: Path) -> SplitMeta:
 def as_of_for(split: str, meta: SplitMeta) -> datetime:
     """평가 구간의 시작 시각 (그 이전 이벤트만 알 수 있다)."""
     return meta.train_end if split == "valid" else meta.valid_end
+
+
+HISTORY_EVENT_TYPES = (
+    "search",
+    "view",
+    "cart",
+    "purchase",
+)  # n_events_total과 같음 (impression 제외)
+
+
+def history_counts(
+    events: pd.DataFrame, as_of: datetime, *, include_search: bool = True
+) -> dict[str, int]:
+    """as_of 이전 사용자별 행동 이력 수 (cold start 판별용)."""
+    types = [t for t in HISTORY_EVENT_TYPES if include_search or t != "search"]
+    past = events[(events["timestamp"] < as_of) & events["event_type"].astype(str).isin(types)]
+    return {str(u): int(n) for u, n in past.groupby("user_id").size().items()}
+
+
+def select_users(
+    users: list[str], counts: dict[str, int], min_events: int, which: str
+) -> list[str]:
+    """all | warm(이력 min_events개 이상) | cold(미만)."""
+    if which == "all":
+        return users
+    warm = [u for u in users if counts.get(u, 0) >= min_events]
+    if which == "warm":
+        return warm
+    if which == "cold":
+        warm_set = set(warm)
+        return [u for u in users if u not in warm_set]
+    raise ValueError(f"--users는 all | warm | cold 중 하나여야 합니다: {which}")
 
 
 def relevant_purchases(window: pd.DataFrame) -> dict[str, set[str]]:
@@ -324,6 +368,20 @@ def main() -> int:
         metavar="지표=값",
         help="모델 성능 (예: recall_at_300=0.12 hitrate_at_50=0.09). 주면 원인 판정에 쓴다",
     )
+    parser.add_argument(
+        "--users",
+        choices=("spec", "all", "warm", "cold"),
+        default="spec",
+        help=(
+            "평가 사용자: spec(Recall은 warm, @K 지표는 전체+cold 폴백) | all | "
+            "warm(이력 cold_start_min_events개 이상) | cold"
+        ),
+    )
+    parser.add_argument(
+        "--history-without-search",
+        action="store_true",
+        help="이력 수에서 search를 뺀다 (view·cart·purchase만 셈)",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     model_metrics = parse_model_metrics(args.model)
@@ -353,7 +411,32 @@ def main() -> int:
     n_items = int(available.sum())
 
     truth = relevant_purchases(window)
-    users = sorted(u for u in truth if u in {x.user_id for x in simulator.users})
+    known = {x.user_id for x in simulator.users}
+    all_users = sorted(u for u in truth if u in known)
+    min_events = int(config["recommendation"]["reranking"]["cold_start_min_events"])
+    counts = history_counts(events, as_of, include_search=not args.history_without_search)
+    spec = args.users == "spec"
+    users = all_users if spec else select_users(all_users, counts, min_events, args.users)
+    warm_users = select_users(all_users, counts, min_events, "warm")
+    other = history_counts(events, as_of, include_search=args.history_without_search)
+    n_warm = len(select_users(all_users, counts, min_events, "warm"))
+    n_warm_other = len(select_users(all_users, other, min_events, "warm"))
+    LOG.info(
+        "구매한 사용자 %s명 중 warm(이력 %d건 이상) %s명, cold %s명 "
+        "(이력에 search %s 셈. 반대로 세면 warm %s명)",
+        f"{len(all_users):,}",
+        min_events,
+        f"{n_warm:,}",
+        f"{len(all_users) - n_warm:,}",
+        "안" if args.history_without_search else "도",
+        f"{n_warm_other:,}",
+    )
+    users_label = {
+        "spec": "전체",
+        "all": "전체",
+        "warm": f"warm(이력 {min_events}건 이상)",
+        "cold": f"cold(이력 {min_events}건 미만)",
+    }[args.users]
     relevant = [truth[u] for u in users]
     reachable = [len(rel & available_ids) for rel in relevant]
     n_purchases = sum(len(rel) for rel in relevant)
@@ -367,38 +450,63 @@ def main() -> int:
         f"{n_items:,}",
     )
     if not users:
-        raise ValueError(f"{args.split} 구간에 구매가 없습니다.")
+        raise ValueError(f"{args.split} 구간에 구매한 {users_label} 사용자가 없습니다.")
 
     max_k = max(candidate_k, recommend_k)
-    oracle = oracle_rankings(
-        simulator, users, as_of, available, max_k, exposure_settings(sim_config, config)
-    )
     params = PopularityParams.from_config(config)
+    past_events = events[events["timestamp"] < as_of]
     popular_list = [
         s.product_id
-        for s in popular_items(events[events["timestamp"] < as_of], as_of, max_k, params)
+        for s in popular_items(past_events, as_of, max_k, params)
         if s.product_id in available_ids
     ]
-    popular = [popular_list] * len(users)
     ceiling_cfg = sim_config.get("ceiling")
     if not isinstance(ceiling_cfg, dict):
         raise ValueError(
             "configs/simulator.yaml에 ceiling 설정이 필요합니다 "
             "(history_smoothing, history_popularity_weight)."
         )
-    history = history_rankings(
-        events,
-        simulator,
-        users,
-        as_of,
-        available,
-        max_k,
-        event_weights={str(k): float(v) for k, v in params.event_weights.items()},
-        smoothing=float(ceiling_cfg["history_smoothing"]),
-        popularity_weight=float(ceiling_cfg["history_popularity_weight"]),
-    )
-    rand = random_expectation(relevant, reachable, n_items, candidate_k)
-    rand_hit = random_expectation(relevant, reachable, n_items, recommend_k)["hitrate"]
+
+    # 비교 기준이 직접 추천하는 사용자 (spec: warm만, 나머지 cold는 폴백 목록)
+    direct_users = warm_users if spec else users
+    recall_users = warm_users if spec else users
+    final_users = users
+    fallback: list[str] = []
+    if spec:
+        fallback = [
+            item.product_id
+            for item in ColdStartFallback.from_events(past_events, as_of, config).items()
+            if item.product_id in available_ids
+        ][:max_k]
+    if not recall_users:
+        raise ValueError(f"{args.split} 구간에 구매한 warm 사용자가 없습니다.")
+
+    direct = {
+        "oracle": oracle_rankings(
+            simulator, direct_users, as_of, available, max_k, exposure_settings(sim_config, config)
+        ),
+        "history": history_rankings(
+            events,
+            simulator,
+            direct_users,
+            as_of,
+            available,
+            max_k,
+            event_weights={str(k): float(v) for k, v in params.event_weights.items()},
+            smoothing=float(ceiling_cfg["history_smoothing"]),
+            popularity_weight=float(ceiling_cfg["history_popularity_weight"]),
+        ),
+        "popular": [popular_list] * len(direct_users),
+    }
+
+    def lists_for(name: str, targets_users: list[str]) -> list[list[str]]:
+        by_user = dict(zip(direct_users, direct[name], strict=True))
+        return [by_user.get(u, fallback) for u in targets_users]
+
+    relevant_recall = [truth[u] for u in recall_users]
+    relevant_final = [truth[u] for u in final_users]
+    reach_recall = [len(rel & available_ids) for rel in relevant_recall]
+    reach_final = [len(rel & available_ids) for rel in relevant_final]
 
     keys = {
         "recall": f"recall_at_{candidate_k}",
@@ -407,15 +515,19 @@ def main() -> int:
         "coverage": "coverage",
     }
     results: dict[str, dict[str, float | None]] = {}
-    for name, ranked in (("oracle", oracle), ("history", history), ("popular", popular)):
+    for name in direct:
+        recall_lists = lists_for(name, recall_users)
+        final_lists = lists_for(name, final_users)
         results[name] = {
-            keys["recall"]: recall_at_k(ranked, relevant, candidate_k),
-            keys["hitrate"]: hit_rate_at_k(ranked, relevant, recommend_k),
-            keys["ndcg"]: ndcg_at_k(ranked, relevant, recommend_k),
-            keys["coverage"]: coverage(ranked, n_items, recommend_k),
+            keys["recall"]: recall_at_k(recall_lists, relevant_recall, candidate_k),
+            keys["hitrate"]: hit_rate_at_k(final_lists, relevant_final, recommend_k),
+            keys["ndcg"]: ndcg_at_k(final_lists, relevant_final, recommend_k),
+            keys["coverage"]: coverage(final_lists, n_items, recommend_k),
         }
-    # 무작위 K개를 사용자마다 따로 뽑을 때 한 번 이상 나오는 상품 비율의 기댓값
-    random_coverage = 1.0 - (1.0 - min(recommend_k, n_items) / n_items) ** len(users)
+    # 무작위(참고): 모든 사용자에게 무작위 K개 (폴백 없이)
+    rand = random_expectation(relevant_recall, reach_recall, n_items, candidate_k)
+    rand_hit = random_expectation(relevant_final, reach_final, n_items, recommend_k)["hitrate"]
+    random_coverage = 1.0 - (1.0 - min(recommend_k, n_items) / n_items) ** len(final_users)
     results["random"] = {
         keys["recall"]: rand["recall"],
         keys["hitrate"]: rand_hit,
@@ -425,9 +537,17 @@ def main() -> int:
 
     print()
     print(
-        f"[{args.split}] as_of {as_of.isoformat()} | 사용자 {len(users):,}명 | "
-        f"추천 가능 상품 {n_items:,}개 | 도달 불가 구매 {unreachable_share:.1%}"
+        f"[{args.split}] as_of {as_of.isoformat()} | 추천 가능 상품 {n_items:,}개 | "
+        f"도달 불가 구매 {unreachable_share:.1%}"
     )
+    if spec:
+        print(
+            f"  {keys['recall']}: warm(이력 {min_events}건 이상) {len(recall_users):,}명 | "
+            f"@{recommend_k} 지표: 전체 {len(final_users):,}명 "
+            f"(cold {len(final_users) - len(recall_users):,}명은 인기·트렌딩 폴백)"
+        )
+    else:
+        print(f"  모든 지표: {users_label} {len(users):,}명 (폴백 없음)")
     header = pad("지표", 18, left=True) + pad("목표", 8)
     header += "".join(pad(LABELS[name], 15) for name in STRATEGIES)
     if model_metrics:
@@ -488,11 +608,17 @@ def main() -> int:
             }
         )
 
-    out_path = events_path.parent / f"ceiling_report_{args.split}.json"
+    suffix = "" if args.users == "spec" else f"_{args.users}"
+    out_path = events_path.parent / f"ceiling_report_{args.split}{suffix}.json"
     report = {
         "split": args.split,
+        "users": args.users,
+        "cold_start_min_events": min_events,
+        "history_includes_search": not args.history_without_search,
         "as_of": as_of.isoformat(),
         "n_users": len(users),
+        "n_recall_users": len(recall_users),
+        "n_cold_users": len(final_users) - len(recall_users) if spec else None,
         "n_relevant": n_purchases,
         "n_available_items": n_items,
         "unreachable_purchase_share": unreachable_share,

@@ -265,6 +265,38 @@ def session_settings(sim_config: dict[str, Any]) -> dict[str, int]:
     return out
 
 
+def visit_settings(sim_config: dict[str, Any]) -> dict[str, Any]:
+    """simulator.yaml batch.visit_frequency (사용자별 방문 빈도)."""
+    visit = (sim_config.get("batch") or {}).get("visit_frequency")
+    if not isinstance(visit, dict):
+        raise ValueError(
+            "simulator.yaml에 batch.visit_frequency 설정이 필요합니다 (gamma_shape, persona_mean)."
+        )
+    shape = float(visit["gamma_shape"])
+    if not shape > 0:
+        raise ValueError(f"batch.visit_frequency.gamma_shape는 0보다 커야 합니다: {shape}")
+    persona_mean = {str(k): float(v) for k, v in dict(visit["persona_mean"]).items()}
+    personas = set(sim_config["personas"])
+    if set(persona_mean) != personas:
+        raise ValueError(
+            "batch.visit_frequency.persona_mean에 모든 페르소나가 정확히 있어야 합니다: "
+            f"빠짐 {sorted(personas - set(persona_mean))}, "
+            f"없는 이름 {sorted(set(persona_mean) - personas)}"
+        )
+    bad = {k: v for k, v in persona_mean.items() if not v > 0}
+    if bad:
+        raise ValueError(f"batch.visit_frequency.persona_mean은 0보다 커야 합니다: {bad}")
+    return {"gamma_shape": shape, "persona_mean": persona_mean}
+
+
+def visit_weights(users: list[Any], visit: dict[str, Any], rng: np.random.Generator) -> np.ndarray:
+    """사용자별 방문 가중치 = 페르소나 평균 × Gamma(shape, scale=1/shape) (평균 1)."""
+    shape = visit["gamma_shape"]
+    noise = rng.gamma(shape, 1.0 / shape, size=len(users))
+    mean = np.array([visit["persona_mean"][u.persona.value] for u in users], dtype=np.float64)
+    return mean * noise
+
+
 def write_events_stream(
     simulator: SyntheticUserSimulator,
     n_events: int,
@@ -273,6 +305,7 @@ def write_events_stream(
     rng: np.random.Generator,
     recommendation_k: int,
     session: dict[str, int],
+    visit: dict[str, Any],
 ) -> dict[str, Any]:
     """Call respond()/respond_to_search() and stream exactly n_events to Parquet.
 
@@ -315,6 +348,11 @@ def write_events_stream(
             f"{skipped_users:,}",
         )
     users = active_users
+    # 세션마다 방문할 사용자를 방문 가중치에 비례해 뽑는다. 자주 오는 사용자와 드물게 오는
+    # 사용자가 생기고, 가중치가 작은 사용자는 한 번도 오지 않을 수 있다 (가입만 한 사용자).
+    weights = visit_weights(users, visit, rng)
+    cumulative = np.cumsum(weights)
+    sessions_by_user = np.zeros(len(users), dtype=np.int64)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = output_path.with_name(output_path.name + ".tmp")
@@ -344,9 +382,11 @@ def write_events_stream(
         buffer = []
 
     try:
-        # Round-robin users ensures every generated customer gets sessions.
         while written < n_events:
-            user = users[sessions % len(users)]
+            pick = int(np.searchsorted(cumulative, rng.random() * cumulative[-1], side="right"))
+            pick = min(pick, len(users) - 1)
+            user = users[pick]
+            sessions_by_user[pick] += 1
             sessions += 1
             pools = user_pools[user.user_id]
             lower = max(to_aware_datetime(user.signup_at, tz), first_product_at)
@@ -447,7 +487,34 @@ def write_events_stream(
         f"{search_calls:,}",
         time.perf_counter() - started,
     )
+    visited = sessions_by_user[sessions_by_user > 0]
+    persona_sessions: dict[str, float] = {}
+    for name in visit["persona_mean"]:
+        mask = np.array([u.persona.value == name for u in users])
+        if mask.any():
+            persona_sessions[name] = round(float(sessions_by_user[mask].mean()), 3)
+    LOG.info(
+        "방문: 사용자 %s명 중 %s명(%.1f%%) 방문, 방문자당 세션 중앙값 %d, 상위 10%% %d, 최대 %d",
+        f"{len(users):,}",
+        f"{len(visited):,}",
+        len(visited) / len(users) * 100,
+        int(np.median(visited)),
+        int(np.quantile(visited, 0.9)),
+        int(visited.max()),
+    )
     return {
+        "visit_frequency": visit,
+        "visit_stats": {
+            "users_with_sessions": int(len(visited)),
+            "users_without_sessions": int(len(users) - len(visited)),
+            "sessions_per_visitor": {
+                "median": float(np.median(visited)),
+                "p90": float(np.quantile(visited, 0.9)),
+                "max": int(visited.max()),
+                "mean": round(float(visited.mean()), 3),
+            },
+            "mean_sessions_per_user_by_persona": persona_sessions,
+        },
         "n_sessions_started": sessions,
         "n_calls": calls,
         "n_recommendation_calls": calls - search_calls,
@@ -815,6 +882,7 @@ def main() -> None:
         rng=rng,
         recommendation_k=recommendation_k,
         session=session,
+        visit=visit_settings(sim_config),
     )
 
     response_checks = compute_response_checks(

@@ -13,7 +13,8 @@ Run from the repository root, after the pipeline:
   2. 설정 일치 : 설정한 비율·규모가 데이터에 그대로 나오는지
   3. 행동      : 의도한 반응 효과가 "조건을 맞춘 비교"에서 나오는지
                  (사용자 선호, 페르소나 like_cat, 노출 순위, 페르소나별 구매율·비중)
-  4. 세션 구조 : 세션 모델이 배울 수 있는 세션인지 (세션당 추천 목록·조회 수)
+  4. 세션 구조 : 세션 모델이 배울 수 있는 세션인지 (세션당 추천 목록·조회 수),
+                 사용자별 방문 빈도가 설정(batch.visit_frequency)대로 다른지
   5. 분할·누수 : meta.json 한 곳의 경계를 모든 데이터가 쓰는지, 구간끼리 시각이 겹치지 않는지
   6. 메타 일관성: generation_meta.json의 숫자가 실제 파일과 같은지
 
@@ -677,6 +678,41 @@ def check_behavior(
     )
 
 
+def check_visits(
+    report: Report, events: pd.DataFrame, users: pd.DataFrame, sim_config: dict[str, Any]
+) -> None:
+    """사용자별 방문(세션) 수 분포와 페르소나별 방문 빈도 순서."""
+    sec = "4. 세션 구조"
+    visit = (sim_config.get("batch") or {}).get("visit_frequency")
+    per_user = events.groupby("user_id")["session_id"].nunique()
+    per_user = per_user.reindex(users["user_id"], fill_value=0)
+    visited = per_user[per_user > 0]
+    report.add(
+        sec,
+        "방문 수 분포 (참고)",
+        True,
+        f"사용자 {len(per_user):,}명 중 {len(visited):,}명 방문 "
+        f"({len(visited) / len(per_user):.0%}), "
+        f"방문자당 세션 중앙값 {visited.median():.0f}, 상위 10% {visited.quantile(0.9):.0f}, "
+        f"최대 {visited.max()}",
+    )
+    if not isinstance(visit, dict):
+        report.add(sec, "페르소나별 방문 빈도", None, "batch.visit_frequency 설정 없음")
+        return
+    persona = users.set_index("user_id")["persona"].astype(str)
+    observed = per_user.groupby(persona.reindex(per_user.index)).mean()
+    expected = pd.Series({str(k): float(v) for k, v in visit["persona_mean"].items()})
+    common = observed.index.intersection(expected.index)
+    corr = float(observed[common].rank().corr(expected[common].rank()))
+    report.add(
+        sec,
+        "페르소나별 방문 빈도 순서 = 설정",
+        bool(corr > 0.5),
+        f"순위 상관 {corr:.2f}, 사용자당 평균 세션 "
+        + str({k: round(float(v), 2) for k, v in observed[common].sort_values().items()}),
+    )
+
+
 def check_sessions(report: Report, events: pd.DataFrame, checks: dict[str, Any]) -> None:
     sec = "4. 세션 구조"
     imp = events[events["event_type"] == "impression"]
@@ -946,6 +982,7 @@ def main() -> int:
     impressions = impression_frame(events, simulator)
     check_behavior(report, events, impressions, simulator, checks)
     check_sessions(report, events, checks)
+    check_visits(report, events, users, sim_config)
     check_splits(report, events, config, get_path("splits_dir", config), tol, sample_rows)
     check_meta(report, events, gen_meta, simulator)
 
