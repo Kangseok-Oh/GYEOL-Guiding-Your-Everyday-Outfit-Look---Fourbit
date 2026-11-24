@@ -94,6 +94,7 @@ def config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     cfg = get_config()
     cfg["paths"]["index_dir"] = str(tmp_path / "faiss")
     cfg["search"]["fusion"] = {"enabled": True, "bm25_weight": 0.3, "rrf_k": 60, "candidates": 20}
+    cfg["search"]["composed"]["enabled"] = False  # 결합 단계만 본다 (수정형은 별도 테스트)
     return cfg
 
 

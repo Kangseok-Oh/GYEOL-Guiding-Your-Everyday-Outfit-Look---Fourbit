@@ -28,7 +28,7 @@ import json
 import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +37,15 @@ import pandas as pd
 
 from src.common.config import get_config, get_path
 from src.common.seed import make_rng
+from src.search.composed_vocab import (
+    AUDIENCE_PARAPHRASE,
+    CATEGORY_ALIASES,
+    COLOR_ALIASES,
+    HOOD_PARAPHRASE,
+    PRICE_PARAPHRASE,
+    SLEEVE_PARAPHRASE,
+    TONE_PARAPHRASE,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +80,7 @@ HOOD_PATTERN = r"후드|hood"
 
 
 @dataclass(frozen=True)
-class ComposedSettings:
+class ComposedBenchmarkSettings:
     valid_ratio: float
     per_type: int
     partial_min_matches: int
@@ -81,21 +90,23 @@ class ComposedSettings:
     hood_categories: frozenset[str]
 
     @classmethod
-    def from_config(cls, config: Mapping[str, Any]) -> "ComposedSettings":
-        c = config["search"]["composed"]
+    def from_config(cls, config: Mapping[str, Any]) -> "ComposedBenchmarkSettings":
+        c = config["search"]["composed"]["benchmark"]
         s = cls(
             valid_ratio=float(c["valid_ratio"]),
             per_type=int(c["per_type"]),
             partial_min_matches=int(c["partial_min_matches"]),
-            price_ratio=float(c["price_ratio"]),
+            price_ratio=float(config["search"]["composed"]["price_ratio"]),
             category_swaps=tuple((str(a), str(b)) for a, b in c["category_swaps"]),
             sleeve_categories=frozenset(str(x) for x in c["sleeve_categories"]),
             hood_categories=frozenset(str(x) for x in c["hood_categories"]),
         )
         if not 0 < s.valid_ratio < 1:
-            raise ValueError("search.composed.valid_ratio는 0과 1 사이여야 한다.")
+            raise ValueError("search.composed.benchmark.valid_ratio는 0과 1 사이여야 한다.")
         if s.per_type <= 0 or s.partial_min_matches <= 0:
-            raise ValueError("search.composed.per_type·partial_min_matches는 1 이상이어야 한다.")
+            raise ValueError(
+                "search.composed.benchmark.per_type·partial_min_matches는 1 이상이어야 한다."
+            )
         if not 0 < s.price_ratio < 1:
             raise ValueError("search.composed.price_ratio는 0과 1 사이여야 한다.")
         return s
@@ -107,8 +118,9 @@ class ComposedQuery:
     split: str
     kind: str
     ref_id: str
-    text: str
+    text: str  # 정형 문구 (카탈로그 단어 그대로)
     target: dict[str, Any] = field(default_factory=dict)
+    paraphrase: str = ""  # 같은 목표를 다른 말로 (동의어, "A 말고 B로" 등)
     # target 키: color(정확한 색 이름), hue+tone_above/tone_below(색 밝기), category, audience,
     # sleeve, hood(True), max_price
 
@@ -132,10 +144,9 @@ def with_josa(word: str) -> str:
 
 
 def design_code(image_path: str) -> str:
+    """H&M 상품번호(10자리) 앞 7자리. 번호가 없는 경로(샘플 카탈로그 등)는 경로 자체를 쓴다."""
     match = re.search(r"(\d{10})", image_path)
-    if match is None:
-        raise ValueError(f"image_path에서 상품번호를 찾지 못함: {image_path}")
-    return match.group(1)[:7]
+    return match.group(1)[:7] if match else image_path
 
 
 def product_attributes(products: pd.DataFrame) -> pd.DataFrame:
@@ -170,7 +181,7 @@ def _split_of(design: str, valid_ratio: float) -> str:
     return "valid" if int.from_bytes(digest[:8], "big") / 2**64 < valid_ratio else "test"
 
 
-def _target_mask(attrs: pd.DataFrame, target: Mapping[str, Any]) -> np.ndarray:
+def target_mask(attrs: pd.DataFrame, target: Mapping[str, Any]) -> np.ndarray:
     mask = np.ones(len(attrs), dtype=bool)
     for key, value in target.items():
         if key in ("color", "category", "audience", "sleeve"):
@@ -189,7 +200,7 @@ def _target_mask(attrs: pd.DataFrame, target: Mapping[str, Any]) -> np.ndarray:
     return mask
 
 
-def _changed_attrs(target: Mapping[str, Any]) -> set[str]:
+def changed_attrs(target: Mapping[str, Any]) -> set[str]:
     """목표가 바꾸는 비교 속성. 나머지 속성만 '유지' 여부를 본다."""
     changed = set()
     for key in target:
@@ -200,40 +211,56 @@ def _changed_attrs(target: Mapping[str, Any]) -> set[str]:
     return changed
 
 
-def gains(query: ComposedQuery, attrs: pd.DataFrame, settings: ComposedSettings) -> np.ndarray:
-    """상품 전체(attrs 순서)에 대한 이 질의의 점수 0~3."""
-    ref = attrs.loc[query.ref_id]
-    ok = _target_mask(attrs, query.target)
-    ok &= attrs.index != query.ref_id
-    others = [
-        a
-        for a in COMPARE_ATTRS
-        if a not in _changed_attrs(query.target) and not pd.isna(ref[a])  # 모르는 속성은 비교 안 함
-    ]
-    all_same = np.ones(len(attrs), dtype=bool)  # 2점: 나머지 속성이 모두 같다
-    informative = np.zeros(len(attrs), dtype=int)  # 1점: 같은 속성 수 (후드는 둘 다 있을 때만 셈)
+def kept_attrs(
+    attrs: pd.DataFrame, ref: pd.Series, target: Mapping[str, Any]
+) -> tuple[np.ndarray, np.ndarray]:
+    """목표가 바꾸지 않는 비교 속성을 참조 상품과 비교한다.
+
+    (모두 같은지, 같은 속성 수). 참조 상품이 모르는 속성(소매 없음 등)은 비교하지 않고,
+    후드는 둘 다 있을 때만 '같은 속성'으로 센다 (대부분의 상품이 후드가 없어 변별력이 없다).
+    """
+    others = [a for a in COMPARE_ATTRS if a not in changed_attrs(target) and not pd.isna(ref[a])]
+    all_same = np.ones(len(attrs), dtype=bool)
+    count = np.zeros(len(attrs), dtype=int)
     for a in others:
         eq = (attrs[a] == ref[a]).fillna(False).to_numpy(dtype=bool)
         all_same &= eq
         if a != "hood" or bool(ref["hood"]):
-            informative += eq
+            count += eq
+    return all_same, count
+
+
+def gains(
+    query: ComposedQuery, attrs: pd.DataFrame, settings: ComposedBenchmarkSettings
+) -> np.ndarray:
+    """상품 전체(attrs 순서)에 대한 이 질의의 점수 0~3."""
+    ref = attrs.loc[query.ref_id]
+    ok = target_mask(attrs, query.target)
+    ok &= attrs.index != query.ref_id
+    all_same, count = kept_attrs(attrs, ref, query.target)
     out = np.zeros(len(attrs), dtype=np.float32)
-    out[ok & (informative >= settings.partial_min_matches)] = 1.0
+    out[ok & (count >= settings.partial_min_matches)] = 1.0
     out[ok & all_same] = 2.0
     out[ok & (attrs["design"].to_numpy() == ref["design"])] = 3.0
     return out
 
 
 def gain_map(
-    ranked: Sequence[str], all_gains: np.ndarray, ids: np.ndarray, k: int
+    ranked: Sequence[str],
+    all_gains: np.ndarray,
+    ids: np.ndarray,
+    k: int,
+    pos: Mapping[str, int] | None = None,
 ) -> dict[str, float]:
     """graded_ndcg_at_k에 넘길 {상품: 점수}.
 
     검색 결과 상품과, 이상적인 DCG 계산용 상위 k개 점수만 담는다.
+    pos({상품: ids 안 위치})를 넘기면 여러 번 부를 때 다시 만들지 않는다.
     """
     top = np.argpartition(-all_gains, min(k, len(all_gains) - 1))[:k]
     out = {str(ids[i]): float(all_gains[i]) for i in top if all_gains[i] > 0}
-    pos = {pid: i for i, pid in enumerate(ids)} if len(ranked) else {}
+    if pos is None:
+        pos = {str(pid): i for i, pid in enumerate(ids)}
     for pid in ranked:
         i = pos.get(pid)
         if i is not None and all_gains[i] > 0:
@@ -247,7 +274,7 @@ def gain_map(
 @dataclass
 class _Builder:
     attrs: pd.DataFrame
-    settings: ComposedSettings
+    settings: ComposedBenchmarkSettings
     split: str
     queries: list[ComposedQuery] = field(default_factory=list)
 
@@ -288,7 +315,9 @@ class _Builder:
             )
 
 
-def build_composed_testset(attrs: pd.DataFrame, settings: ComposedSettings) -> list[ComposedQuery]:
+def build_composed_testset(
+    attrs: pd.DataFrame, settings: ComposedBenchmarkSettings
+) -> list[ComposedQuery]:
     attrs = attrs.copy()
     attrs["split"] = [_split_of(d, settings.valid_ratio) for d in attrs["design"]]
     colors_of_design = attrs.groupby("design")["color"].agg(lambda s: sorted(set(s)))
@@ -385,7 +414,37 @@ def build_composed_testset(attrs: pd.DataFrame, settings: ComposedSettings) -> l
         for kind in QUERY_TYPES:
             b.add(kind, makers[kind], pool)
         queries += b.queries
-    return queries
+    return [replace(q, paraphrase=paraphrase(q, attrs.loc[q.ref_id])) for q in queries]
+
+
+def paraphrase(query: ComposedQuery, ref: pd.Series) -> str:
+    """정형 문구와 같은 목표를 다른 말로. 동의어가 없으면 정형 문구를 쓴다."""
+    rng = make_rng(f"composed-paraphrase:{query.query_id}")
+
+    def pick(options: Sequence[str], default: str) -> str:
+        return str(rng.choice(list(options))) if options else default
+
+    t = query.target
+    color = pick(COLOR_ALIASES.get(t.get("color", ""), ()), t.get("color", ""))
+    if query.kind == "color":
+        return with_josa(color)
+    if query.kind == "tone":
+        return TONE_PARAPHRASE["밝게" if "tone_above" in t else "어둡게"]
+    if query.kind == "category":
+        before = pick(CATEGORY_ALIASES.get(ref["category"], ()), ref["category"])
+        after = pick(CATEGORY_ALIASES.get(t["category"], ()), t["category"])
+        return f"{before} 말고 {with_josa(after)}"
+    if query.kind == "audience":
+        return AUDIENCE_PARAPHRASE[t["audience"]]
+    if query.kind == "sleeve":
+        return SLEEVE_PARAPHRASE[t["sleeve"]]
+    if query.kind == "hood":
+        return HOOD_PARAPHRASE
+    if query.kind == "price":
+        return PRICE_PARAPHRASE
+    if query.kind == "color_sleeve":
+        return f"{color} {SLEEVE_PARAPHRASE[t['sleeve']]}"
+    return query.text
 
 
 def save_testset(queries: Sequence[ComposedQuery], path: Path) -> None:
@@ -404,7 +463,7 @@ def main() -> None:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     config = get_config()
-    settings = ComposedSettings.from_config(config)
+    settings = ComposedBenchmarkSettings.from_config(config)
     products = pd.read_parquet(get_path("products", config))
     attrs = product_attributes(products)
     queries = build_composed_testset(attrs, settings)

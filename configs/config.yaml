@@ -58,20 +58,24 @@ search:
     n_paraphrase: 300
     n_image: 200
     n_hybrid: 200
-  composed:                    # (B) 수정형 검색 벤치마크. decisions.md "수정형 검색 평가 기준"
-    valid_ratio: 0.5           # 참조 상품의 디자인 단위로 valid(튜닝)/test(최종 보고) 분할
-    per_type: 150              # 질의 종류(색상·밝기·종류·대상·소매·후드·가격·색상+소매)별 split당 질의 수
-    partial_min_matches: 2     # 1점: 목표 속성이 맞고 나머지 비교 속성 중 이 개수 이상 같음
+  composed:                    # (B) 수정형 검색. decisions.md "수정형 검색"
+    enabled: true              # 사진 + 문구 검색에서 문구가 속성 변경이면 수정형 방식으로 찾는다
+    candidates: 1000           # 사진으로 뽑는 후보 수 (valid 튜닝: 300보다 gNDCG@10 0.55 → 0.71)
+    keep_bonus: 0.1            # 정렬 점수 = 사진 유사도 + 참조 상품과 같은 속성 수 × 이 값 (valid 튜닝)
     price_ratio: 0.7           # "더 저렴한 걸로": 참조 가격의 이 비율 이하
-    category_swaps:            # 종류 변경 질의로 쓰는 소분류 쌍 (양방향)
-      - [바지, 반바지]
-      - [드레스, 치마]
-      - [티셔츠, 탱크톱]
-      - [스웨터, 가디건]
-      - [블라우스, 셔츠]
-      - [자켓, 코트]
-    sleeve_categories: [티셔츠, 상의, 블라우스, 셔츠, 드레스, 스웨터, 탱크톱, 후드, 가디건, 점프수트/플레이수트, 바디수트]
-    hood_categories: [스웨터, 자켓, 코트, 가디건, 상의, 티셔츠]
+    benchmark:                 # 평가 벤치마크 (python -m src.search.composed_testset)
+      valid_ratio: 0.5         # 참조 상품의 디자인 단위로 valid(튜닝)/test(최종 보고) 분할
+      per_type: 150            # 질의 종류(색상·밝기·종류·대상·소매·후드·가격·색상+소매)별 split당 질의 수
+      partial_min_matches: 2   # 1점: 목표 속성이 맞고 나머지 비교 속성 중 이 개수 이상 같음
+      category_swaps:          # 종류 변경 질의로 쓰는 소분류 쌍 (양방향)
+        - [바지, 반바지]
+        - [드레스, 치마]
+        - [티셔츠, 탱크톱]
+        - [스웨터, 가디건]
+        - [블라우스, 셔츠]
+        - [자켓, 코트]
+      sleeve_categories: [티셔츠, 상의, 블라우스, 셔츠, 드레스, 스웨터, 탱크톱, 후드, 가디건, 점프수트/플레이수트, 바디수트]
+      hood_categories: [스웨터, 자켓, 코트, 가디건, 상의, 티셔츠]
 
 recommendation:
   default_top_n: 10            # (명세)

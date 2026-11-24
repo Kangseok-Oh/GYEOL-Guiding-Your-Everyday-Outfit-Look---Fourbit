@@ -8,36 +8,32 @@
    참조 상품 기준의 상대 조건과 "나머지 속성 유지" 판단에 쓴다.
 3. 후보: 사진 벡터로 인덱스에서 상위 candidates개를 뽑는다.
 4. 거르기·정렬: 목표 속성을 만족하는 후보만 남기고, 사진 유사도 + 유지한 속성 수 × keep_bonus로
-   정렬한다. 모자라면 현재 하이브리드 검색 결과로 채운다.
+   정렬한다. 모자라면 후보를 넓히고, 그래도 모자라면 사진이 비슷한 상품으로 채운다.
 문구에서 읽은 속성이 없으면 현재 하이브리드 검색과 같다.
 """
 
+import logging
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from src.search.composed_testset import (
-    AUDIENCE_TEXT,
-    SLEEVE_TEXT,
-    hue_and_tone,
-)
-from src.search.queries import CATEGORY_SYNONYMS, COLOR_SYNONYMS
+import numpy as np
+import pandas as pd
+from PIL import Image
 
-AUDIENCE_WORDS = {
-    "여성": ("여성용", "여성", "여자"),
-    "남성": ("남성용", "남성", "남자"),
-    "아동": ("아이 옷", "아동용", "아동", "아이", "키즈"),
-}
-SLEEVE_WORDS = {
-    "없음": ("민소매", "소매 없는", "슬리브리스"),
-    "짧은": ("반팔", "짧은 소매", "반소매"),
-    "긴": ("긴팔", "긴 소매", "긴소매"),
-}
-HOOD_WORDS = ("후드 달린", "후드 있는", "후드가 있는", "모자 달린")
-CHEAPER_WORDS = ("더 저렴", "더 싼", "싼 걸", "저렴한", "가성비")
-BRIGHTER_WORDS = ("더 밝은", "밝은 색", "밝게", "연한 색", "더 연한")
-DARKER_WORDS = ("더 어두운", "어두운 색", "어둡게", "진한 색", "더 진한")
+from src.contracts.search import SearchEngine, SearchHit
+from src.search.composed_testset import hue_and_tone, kept_attrs, product_attributes, target_mask
+from src.search.composed_vocab import (
+    AUDIENCE_WORDS,
+    BRIGHTER_WORDS,
+    CATEGORY_ALIASES,
+    CHEAPER_WORDS,
+    COLOR_ALIASES,
+    DARKER_WORDS,
+    HOOD_WORDS,
+    SLEEVE_WORDS,
+)
 
 
 @dataclass(frozen=True)
@@ -50,12 +46,12 @@ class Vocabulary:
     @classmethod
     def from_catalog(cls, colors: list[str], categories: list[str]) -> "Vocabulary":
         color_map = {c: c for c in colors}
-        for name, alts in COLOR_SYNONYMS.items():
+        for name, alts in COLOR_ALIASES.items():
             if name in color_map:
                 for alt in alts:
                     color_map.setdefault(alt, name)
         category_map = {c: c for c in categories}
-        for name, alts in CATEGORY_SYNONYMS.items():
+        for name, alts in CATEGORY_ALIASES.items():
             if name in category_map:
                 for alt in alts:
                     category_map.setdefault(alt, name)
@@ -128,9 +124,120 @@ def resolve_target(
     return target
 
 
+WIDEN_FACTOR = 5  # 목표 속성을 만족하는 후보가 모자랄 때 후보를 넓히는 배수
+
+
+@dataclass(frozen=True)
+class ComposedSettings:
+    enabled: bool
+    candidates: int
+    keep_bonus: float
+    price_ratio: float
+
+    @classmethod
+    def from_config(cls, config: Mapping[str, Any]) -> "ComposedSettings":
+        c = config["search"].get("composed") or {}
+        s = cls(
+            enabled=bool(c.get("enabled", False)),
+            candidates=int(c.get("candidates", 300)),
+            keep_bonus=float(c.get("keep_bonus", 0.0)),
+            price_ratio=float(c.get("price_ratio", 0.7)),
+        )
+        if s.candidates <= 0 or s.keep_bonus < 0 or not 0 < s.price_ratio < 1:
+            raise ValueError(
+                "search.composed: candidates > 0, keep_bonus >= 0, 0 < price_ratio < 1"
+            )
+        return s
+
+
+class ComposedSearcher:
+    """벡터 단계의 수정형 검색. 서빙(ComposedSearchEngine)과 평가(composed_eval)가 같이 쓴다."""
+
+    def __init__(
+        self, index: Any, attrs: pd.DataFrame, vocab: Vocabulary, settings: ComposedSettings
+    ) -> None:
+        missing = set(index.product_ids) - set(attrs.index)
+        if missing:
+            raise ValueError(
+                f"상품 속성이 없는 인덱스 상품 {len(missing)}개 (예: {next(iter(missing))})"
+            )
+        self._index = index
+        self._attrs = attrs
+        self._vocab = vocab
+        self._settings = settings
+
+    @classmethod
+    def from_products(
+        cls, index: Any, products: pd.DataFrame, settings: ComposedSettings
+    ) -> "ComposedSearcher":
+        vocab = Vocabulary.from_catalog(
+            sorted(products["color"].unique()), sorted(products["category_l3"].unique())
+        )
+        return cls(index, product_attributes(products), vocab, settings)
+
+    def parse(self, text: str) -> dict[str, Any]:
+        return parse_modification(text, self._vocab)
+
+    def search(
+        self, image_vector: np.ndarray, parsed: Mapping[str, Any], k: int
+    ) -> list[SearchHit]:
+        """image_vector (1, dim). parsed는 parse()의 결과로, 비어 있지 않아야 한다.
+
+        목표 속성을 만족하는 후보가 k개보다 적으면 후보를 WIDEN_FACTOR배로 넓혀 다시 찾고,
+        그래도 모자라면 목표 속성이 맞지 않는 후보를 사진 유사도 순으로 뒤에 붙인다.
+        텍스트를 다시 인코딩하지 않아 응답 시간이 늘지 않는다.
+        """
+        n = max(self._settings.candidates, k)
+        for size in (n, n * WIDEN_FACTOR):
+            cand = self._index.search(image_vector, size)[0]
+            if not cand:
+                return []
+            ids = [pid for pid, _ in cand]
+            sims = np.array([s for _, s in cand], dtype=np.float32)
+            sub = self._attrs.loc[ids]
+            anchor = sub.iloc[0]  # 사진과 가장 비슷한 상품을 기준으로 삼는다
+            target = resolve_target(parsed, anchor, self._settings.price_ratio)
+            ok = target_mask(sub, target)
+            if ok.sum() >= k:
+                break
+        _, kept = kept_attrs(sub, anchor, target)
+        score = sims + self._settings.keep_bonus * kept
+        ranked = np.argsort(-score, kind="stable")
+        order = [i for i in ranked if ok[i]][:k]
+        if len(order) < k:  # 목표 속성을 만족하는 상품이 모자라면 사진이 비슷한 순으로 채운다
+            order += [i for i in ranked if not ok[i]][: k - len(order)]
+        return [SearchHit(product_id=ids[i], score=float(score[i])) for i in order]
+
+
+class ComposedSearchEngine:
+    """SearchEngine 계약 구현. 사진 + 문구이고 문구에서 속성 변경을 읽으면 수정형으로 찾고,
+    나머지는 기존 엔진(inner)에 넘긴다. API 응답의 search_type은 그대로 'hybrid'다."""
+
+    def __init__(
+        self,
+        inner: SearchEngine,
+        encode_image: Callable[[Image.Image], np.ndarray],
+        searcher: ComposedSearcher,
+    ) -> None:
+        self._inner = inner
+        self._encode_image = encode_image
+        self._searcher = searcher
+
+    def search(self, text: str | None, image: Image.Image | None, k: int) -> list[SearchHit]:
+        if text is None or image is None or k <= 0:
+            return self._inner.search(text, image, k)
+        parsed = self._searcher.parse(text)
+        if not parsed:
+            return self._inner.search(text, image, k)
+        return self._searcher.search(self._encode_image(image), parsed, k)
+
+
+logger = logging.getLogger(__name__)
+
 __all__ = [
-    "AUDIENCE_TEXT",
-    "SLEEVE_TEXT",
+    "ComposedSearchEngine",
+    "ComposedSearcher",
+    "ComposedSettings",
     "Vocabulary",
     "parse_modification",
     "resolve_target",
