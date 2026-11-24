@@ -113,6 +113,8 @@ def test_cold_user_also_gets_new_item() -> None:
     rec = _recommender(products, injector_n=20)
     items = rec.recommend("U9", 10).items
     assert any(i.product_id == products[-1].product_id for i in items)
+    # 신규 상품은 폴백 목록 뒤 정렬용 점수지만 API score로 나가므로 음수가 아니다
+    assert all(i.score > 0.0 for i in items)
     assert {i.reason for i in items} <= {
         Reason.POPULAR,
         Reason.TRENDING,
