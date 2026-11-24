@@ -58,6 +58,14 @@ services:
       context: .
       dockerfile: docker/Dockerfile
       target: dashboard
+    # x-app 목록을 그대로 두고 평가 보고서 디렉터리(paths.reports_dir = docs/)만 더한다.
+    # 대시보드는 data/eval/ 다음으로 docs/의 offline_evaluation_*.json을 읽는다 (dashboard/data.py)
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./data:/app/data:ro
+      - ./data/live:/app/data/live
+      - ./models:/app/models:ro
+      - ./docs:/app/docs:ro
     ports:
       - "${DASHBOARD_PORT:-8501}:8501"
     depends_on:
