@@ -9,6 +9,7 @@ ReRanker에 넘긴다 (src/recommendation/reranking/cold_start.py). 이 시간�
 이력이 있어도 후보 생성기가 후보를 하나도 돌려주지 않으면(예: 조회 이력이 없어 User Tower 입력이
 빈 사용자) 같은 폴백을 쓴다. 후보가 있지만 랭킹 결과가 n개보다 적으면 폴백 상품을 랭킹 결과
 뒤에 채운다. 두 경우 모두 폴백 상품의 사유는 popular·trending·new_item이다.
+폴백 목록은 사용자 피처를 받아, 조회 이력이 있으면 본 카테고리 셀 안 인기 상품을 앞에 둔다.
 
 new_items를 주면 후보(또는 폴백 목록)에 신규 상품을 더한다 (reranking/new_items.py).
 Two-Tower가 뽑지 않은 신규 상품도 ReRanker의 신규 상품 노출 보장 대상이 되게 한다.
@@ -47,7 +48,7 @@ class ColdStartSource(Protocol):
 
     def is_cold(self, features: OnlineUserFeatures) -> bool: ...
 
-    def items(self) -> list[FallbackItem]: ...
+    def items(self, features: OnlineUserFeatures | None = None) -> list[FallbackItem]: ...
 
 
 def _ms(start: float) -> float:
@@ -103,7 +104,7 @@ class StagedRecommender:
 
         if cold or not candidates:
             start = time.perf_counter()
-            ranked, reasons = self._fallback(user_id)
+            ranked, reasons = self._fallback(user_id, features)
             items = _retag(self._reranker.rerank(user_id, ranked, n), reasons)
             reranking_ms = _ms(start)
         else:
@@ -122,7 +123,7 @@ class StagedRecommender:
                 lowest = min(s.score for s in ranked)
                 taken = set(ids)
                 extra = [
-                    f for f in self._cold_start.items()
+                    f for f in self._cold_start.items(features)
                     if f.product_id in self._catalog and f.product_id not in taken
                 ]  # fmt: skip
                 ranked += [self._scored(f.product_id, lowest - 1.0 - i) for i, f in
@@ -146,9 +147,11 @@ class StagedRecommender:
             trace=StageTrace(candidates=candidates, ranked=ranked) if with_trace else None,
         )
 
-    def _fallback(self, user_id: str) -> tuple[list[ScoredItem], dict[str, Reason]]:
+    def _fallback(
+        self, user_id: str, features: OnlineUserFeatures
+    ) -> tuple[list[ScoredItem], dict[str, Reason]]:
         """인기·트렌딩 폴백 목록과 상품별 사유. 신규 상품은 폴백 목록 뒤에 붙인다."""
-        fallback = [f for f in self._cold_start.items() if f.product_id in self._catalog]
+        fallback = [f for f in self._cold_start.items(features) if f.product_id in self._catalog]
         ranked = [self._scored(f.product_id, f.score) for f in fallback]
         reasons = {f.product_id: f.reason for f in fallback}
         # 신규 상품은 폴백 목록 뒤에 둔다 (인기 순위를 바꾸지 않고 보장·탐색 대상만 넓힌다)

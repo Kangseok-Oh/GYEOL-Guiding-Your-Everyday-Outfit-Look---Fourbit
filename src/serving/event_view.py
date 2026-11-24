@@ -48,7 +48,7 @@ def log_clock(clock: Callable[[], datetime], events: pd.DataFrame | None) -> Cal
 def build_cold_start(
     config: dict[str, Any], catalog: Catalog, now: datetime, events: pd.DataFrame | None
 ) -> ColdStartFallback:
-    """events로 now 기준 인기·트렌딩을 집계한다. 로그가 없으면 stub 인기 순서를 쓴다."""
+    """events로 now 기준 인기·트렌딩·셀별 인기를 집계한다. 로그가 없으면 stub 인기 순서를 쓴다."""
     if events is None or events.empty:
         rec = config["recommendation"]
         logger.warning("이벤트 로그 %s가 없어 cold start 폴백에 stub 인기 순서를 쓴다",
@@ -59,7 +59,7 @@ def build_cold_start(
             min_events=int(rec["reranking"]["cold_start_min_events"]),
             limit=int(rec["candidate_n"]),
         )
-    return ColdStartFallback.from_events(events, now, config)
+    return ColdStartFallback.from_events(events, now, config, catalog.all())
 
 
 class EventLogView:
@@ -110,8 +110,8 @@ class EventLogView:
     def is_cold(self, features: OnlineUserFeatures) -> bool:
         return self._cold_start.is_cold(features)
 
-    def items(self) -> list[FallbackItem]:
-        return self._cold_start.items()
+    def items(self, features: OnlineUserFeatures | None = None) -> list[FallbackItem]:
+        return self._cold_start.items(features)
 
     def refresh(self) -> int:
         """실시간 로그에 새로 붙은 이벤트로 폴백·시계를 다시 만들고, 읽은 이벤트 수를 돌려준다."""
