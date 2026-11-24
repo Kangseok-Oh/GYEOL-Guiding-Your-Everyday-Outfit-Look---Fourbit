@@ -12,7 +12,7 @@ from src.recommendation.reranking.cold_start import ColdStartFallback
 from src.recommendation.reranking.mab import MabExplorer
 from src.recommendation.reranking.simple import SimpleReRanker
 from src.serving.catalog import Catalog, sample_products
-from src.serving.recommender import StagedRecommender
+from src.serving.recommender import StagedRecommender, _scores_below
 from src.serving.stubs import StubFeatureUpdater, StubRanker, StubSessionEncoder
 
 KST = ZoneInfo("Asia/Seoul")
@@ -83,3 +83,24 @@ def test_short_candidate_list_is_filled_with_fallback() -> None:
     filled = [i for i in result.items if i.product_id not in ids[40:43]]
     assert {i.reason for i in filled} <= FALLBACK_REASONS
     assert result.latency.ranking_ms > 0.0
+
+
+def test_filled_fallback_scores_stay_positive_and_below_ranked() -> None:
+    rec, ids = _recommender(candidate_ids_from=40, candidate_count=3)
+    result = rec.recommend("U1", 10, with_trace=True)
+
+    assert result.trace is not None
+    ranked = {s.product_id: s.score for s in result.trace.ranked}
+    lowest = min(ranked[pid] for pid in ids[40:43])
+    filled = [s for s in result.trace.ranked if s.product_id not in ids[40:43]]
+    assert filled and all(0.0 < s.score < lowest for s in filled)
+    assert [s.score for s in filled] == sorted((s.score for s in filled), reverse=True)
+    assert all(i.score > 0.0 for i in result.items)  # API score에 음수가 나가지 않는다
+
+
+def test_scores_below() -> None:
+    assert _scores_below(0.5, 0) == []
+    below = _scores_below(0.5, 3)
+    assert below == sorted(below, reverse=True) and all(0.0 < s < 0.5 for s in below)
+    # 0 이하 점수 체계에서는 lowest보다 1씩 낮게 (순서만 보장)
+    assert _scores_below(-0.2, 2) == [-1.2, -2.2]
