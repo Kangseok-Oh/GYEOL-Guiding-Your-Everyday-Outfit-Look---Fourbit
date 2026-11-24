@@ -98,6 +98,38 @@ two_tower:                     # (팀) Part C Stage 1 후보 생성. decisions.m
     hnsw_ef_search: 512
     search_k: 600              # FAISS 조회 수 (>= recommendation.candidate_n). 유효 후보가 모자라면 정확 검색으로 보충
 
+deepfm:                        # (팀) Part C Stage 2 랭킹. decisions.md "DeepFM v2 랭킹". CTR 타깃 = RankingSample.clicked
+  embedding_dim: 16            # (팀) 필드 임베딩 차원 (FM·DNN 공유)
+  hidden_layers: [128, 64]     # (팀) DNN 은닉층
+  dropout: 0.1
+  price_buckets: 10            # (팀) 가격 분위 구간 수. 경계는 학습 행으로 적합해 아티팩트에 저장
+  id_embeddings: false         # (팀) user_id·product_id 임베딩. TRAIN 내부 holdout에서 ID가 과적합만 키워 끔 (0.6081 → 0.6133)
+  id_min_count: 2              # (팀) id_embeddings가 true일 때 ID 임베딩을 두는 최소 학습 노출 수 (미만은 unknown)
+  max_position: 10             # (팀) 학습 전용 position bias 순위 수. 0이면 끔. 서빙 점수는 position을 쓰지 않는다
+  train:
+    learning_rate: 0.001
+    weight_decay: 1.0e-6
+    batch_size: 2048
+    max_epochs: 30
+    patience: 3                # TRAIN 내부 시간순 holdout AUC가 이 epoch 수 동안 개선되지 않으면 중단
+    threads: 4                 # torch CPU 스레드 수 고정 (재현성)
+    holdout_fraction: 0.2      # TRAIN 마지막 20%(시간순)를 선택용 holdout으로
+
+session_gru:                   # (팀) Part C 세션 인코더. 목표 = 세션 접두 조회로 다음 조회의 (대분류, 소분류) 셀 예측
+  embedding_dim: 16            # (팀) 클릭 속성(대분류·셀·색상·가격 분위)별 임베딩 차원
+  hidden_dim: 64               # (팀) GRU 은닉 차원 = encode() 출력 차원
+  dropout: 0.1
+  max_len: 20                  # (팀) 세션 클릭 최근 N개만 사용
+  price_buckets: 10            # (팀) 가격 분위 수. 경계는 학습 클릭으로 적합해 아티팩트에 저장
+  train:
+    learning_rate: 0.003
+    weight_decay: 1.0e-6
+    batch_size: 512
+    max_epochs: 20
+    patience: 2                # TRAIN 내부 시간순 holdout MRR@10이 이 epoch 수 동안 개선되지 않으면 중단
+    threads: 4
+    holdout_fraction: 0.2
+
 features:
   recent_views_limit: 20       # (팀) FeatureUpdater recent_views 상한 (현재 D stub과 같은 값)
 
