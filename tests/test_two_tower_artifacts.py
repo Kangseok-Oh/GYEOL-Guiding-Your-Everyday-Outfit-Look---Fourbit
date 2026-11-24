@@ -331,5 +331,5 @@ def test_real_serving_enforces_offline_cutoff(
     assert models.versions()["two_tower"] == 1
     with pytest.raises(ValueError, match="leakage"):
         ModelSet(
-            saved.parent.parent, deps, fallbacks, as_of=meta.data.valid_end - timedelta(seconds=1)
+            saved.parent.parent, deps, fallbacks, as_of=meta.data.train_end - timedelta(seconds=1)
         )

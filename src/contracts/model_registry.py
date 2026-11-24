@@ -25,7 +25,10 @@
   스토어를 넘기므로, 로더·모델이 Redis나 이벤트 파일을 직접 읽으면 leakage가 생긴다.
   상품·사용자 프로필 같은 정적 정보는 deps.products·deps.users로 받고, 버전 디렉터리 산출물
   (학습 기간 데이터로 만든 것)은 직접 읽는다.
-- 오프라인 평가에서 D는 meta.data.valid_end <= as_of인 버전만 로드한다 (test 기간 학습 방지).
+- 오프라인 평가에서 D는 meta.data.train_end <= as_of인 버전만 로드한다 (as_of 이후 데이터로 학습한
+  모델 방지). valid_end는 튜닝(epoch·변형 선택)에 쓴 구간이라 로드 기준으로 쓰지 않는다. 그래서
+  VALID 평가(as_of = SplitMeta.train_end)에도 TRAIN으로 학습한 최종 모델을 쓸 수 있다. VALID로 고른
+  모델을 VALID로 재면 약간 낙관적일 수 있어, 최종 보고는 test 평가(as_of = valid_end)로 한다.
 """
 
 import re
@@ -50,8 +53,8 @@ _VERSION_RE = re.compile(r"^v(\d+)$")
 class TrainingData(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    train_end: AwareDatetime  # 학습에 쓴 마지막 이벤트 시각 이전 (test 기간 미포함 확인용)
-    valid_end: AwareDatetime
+    train_end: AwareDatetime  # 학습에 쓴 마지막 이벤트 시각 이전 (오프라인 평가 leakage 검사 기준)
+    valid_end: AwareDatetime  # 튜닝에 쓴 구간의 끝 (기록용)
     n_events: Annotated[int, Field(ge=0)]
 
 
