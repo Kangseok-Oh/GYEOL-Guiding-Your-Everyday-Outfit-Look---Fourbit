@@ -18,8 +18,21 @@ reaction_max_interval_seconds: 30
 # 배치 로그 생성 (scripts.generate_simulator_data_from_respond)
 # 세션 하나에서 여러 번 호출해 세션 안의 클릭 순서가 생기게 한다.
 batch:
-  calls_per_session: {min: 1, max: 6}   # 세션 하나의 호출(추천 목록) 수
+  calls_per_session: {min: 1, max: 4}   # 세션 하나의 호출(추천 목록) 수. 짧을수록 같은 이벤트 수로 방문이 늘어난다
   call_gap_minutes: {min: 1, max: 10}   # 직전 응답의 마지막 이벤트 뒤 다음 호출까지 (session_timeout_minutes보다 작게)
+  # 사용자별 방문 빈도. 세션마다 방문할 사용자를 가중치에 비례해 뽑는다.
+  #   가중치 = persona_mean[페르소나] × Gamma(gamma_shape, 1/gamma_shape) (Gamma 부분 평균 1)
+  # gamma_shape가 작을수록 자주 오는 사용자와 드물게 오는 사용자 차이가 커진다.
+  # 가중치가 작은 사용자는 한 번도 방문하지 않을 수 있다 (가입만 한 사용자).
+  visit_frequency:
+    gamma_shape: 0.5
+    persona_mean:                       # 페르소나별 상대 방문 빈도
+      trendsetter: 1.4                  # 신상품을 자주 확인
+      pragmatist: 0.6                   # 필요할 때만 방문
+      value_seeker: 0.9
+      impulse_buyer: 1.5                # 자주 들어와 충동 구매
+      careful_explorer: 1.2             # 자주 둘러보지만 잘 안 삼
+      brand_loyal: 1.0
 
 scale:
   n_users: 10000
