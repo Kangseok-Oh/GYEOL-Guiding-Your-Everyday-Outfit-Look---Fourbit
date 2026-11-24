@@ -4,15 +4,23 @@
 - ranked: 쿼리(사용자)별 결과 ID 목록, 점수 내림차순
 - relevant: 같은 순서의 정답 ID 집합 (중복 ID는 하나로 센다)
 - 반환값은 전체 쿼리 평균이며, 정답이 빈 쿼리는 평균에서 제외한다
-- relevance는 이진(정답이면 1)
+- relevance는 이진(정답이면 1). graded_ndcg_at_k만 정답별 점수(gain)를 받는다
 """
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from math import isfinite, log2
 
-from src.contracts.metrics import AucMetric, CoverageMetric, RankingMetric
+from src.contracts.metrics import AucMetric, CoverageMetric, GradedRankingMetric, RankingMetric
 
-__all__ = ["auc", "coverage", "hit_rate_at_k", "mrr", "ndcg_at_k", "recall_at_k"]
+__all__ = [
+    "auc",
+    "coverage",
+    "graded_ndcg_at_k",
+    "hit_rate_at_k",
+    "mrr",
+    "ndcg_at_k",
+    "recall_at_k",
+]
 
 
 def _validate_ranking_inputs(
@@ -204,7 +212,49 @@ def auc(
     return (positive_rank_sum - positives * (positives + 1) / 2) / (positives * negatives)
 
 
+def graded_ndcg_at_k(
+    ranked: Sequence[Sequence[str]],
+    gains: Sequence[Mapping[str, float]],
+    k: int,
+) -> float:
+    """Mean graded NDCG@K. 정답마다 점수(gain)가 다른 NDCG.
+
+    gains는 쿼리별 {정답 ID: 점수}다. 없는 ID는 0점이고, 점수는 0 이상의 유한한 값이어야 한다.
+    DCG = sum(gain / log2(순위 + 1)), 이상적인 DCG는 점수를 큰 순서로 k개 놓은 값이다.
+    점수를 그대로 이득으로 쓴다 (예: 같은 디자인 3점, 나머지 속성 일치 2점, 일부 일치 1점).
+    결과에 같은 ID가 두 번 나와도 한 번만 센다. 점수가 0보다 큰 정답이 없는 쿼리는 평균에서 뺀다.
+    """
+    if k <= 0:
+        raise ValueError("k must be a positive integer.")
+    if len(ranked) != len(gains):
+        raise ValueError("ranked and gains must contain the same number of queries.")
+
+    scores: list[float] = []
+
+    for results, query_gains in zip(ranked, gains, strict=True):
+        for item_id, gain in query_gains.items():
+            if not isfinite(gain) or gain < 0:
+                raise ValueError(f"gain must be a finite non-negative number: {item_id}={gain}")
+        ideal = sorted((g for g in query_gains.values() if g > 0), reverse=True)[:k]
+        if not ideal:
+            continue
+
+        seen: set[str] = set()
+        dcg = 0.0
+        for index, item_id in enumerate(results[:k], start=1):
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            dcg += query_gains.get(item_id, 0.0) / log2(index + 1)
+
+        idcg = sum(gain / log2(index + 1) for index, gain in enumerate(ideal, start=1))
+        scores.append(dcg / idcg)
+
+    return _mean(scores)
+
+
 # 계약(src/contracts/metrics.py)과 시그니처가 맞는지 mypy가 확인한다.
 _RANKING_METRICS: tuple[RankingMetric, ...] = (mrr, ndcg_at_k, hit_rate_at_k, recall_at_k)
 _COVERAGE_METRIC: CoverageMetric = coverage
 _AUC_METRIC: AucMetric = auc
+_GRADED_RANKING_METRIC: GradedRankingMetric = graded_ndcg_at_k
