@@ -9,7 +9,13 @@ import pandas as pd
 import pytest
 
 from src.contracts.pipeline import RecommendationResult, StageTrace
-from src.contracts.recommendation import Candidate, Reason, RecommendedItem, SessionState
+from src.contracts.recommendation import (
+    Candidate,
+    RankingContext,
+    Reason,
+    RecommendedItem,
+    SessionState,
+)
 from src.contracts.schemas import SplitMeta
 from src.evaluation.offline import (
     as_of_for,
@@ -23,6 +29,8 @@ from src.evaluation.offline import (
     to_markdown,
     verdict,
 )
+from src.feature_store.memory import InMemoryFeatureStore
+from src.features.updater import HistoryFeatureUpdater
 
 KST = ZoneInfo("Asia/Seoul")
 T0 = datetime(2019, 10, 1, 12, 0, tzinfo=KST)
@@ -116,18 +124,62 @@ class _FixedRanker:
         return [self._scores[p] for p in product_ids]
 
 
+class _StateRanker:
+    """채점 시점의 FeatureStore 상태와 request_time을 기록한다."""
+
+    def __init__(self, store: InMemoryFeatureStore) -> None:
+        self._store = store
+        self.seen: list[tuple[str, int, datetime]] = []
+
+    def score(self, user_id: str, product_ids: list[str], context: RankingContext) -> list[float]:
+        n = self._store.get(user_id).n_events_total
+        self.seen.append((user_id, n, context.request_time))
+        return [float(n)] * len(product_ids)
+
+
+def _store() -> InMemoryFeatureStore:
+    return InMemoryFeatureStore(HistoryFeatureUpdater())
+
+
 def test_ranking_auc_scores_each_impression() -> None:
-    labeled = pd.DataFrame(
-        {
-            "user_id": ["U1", "U1", "U2", "U2"],
-            "product_id": ["P1", "P2", "P1", "P3"],
-            "clicked": [1, 0, 1, 0],
-        }
+    window = pd.DataFrame(
+        [
+            _row("U1", "S1", "impression", "P1", 0),
+            _row("U1", "S1", "impression", "P2", 0),
+            _row("U2", "S2", "impression", "P1", 1),
+            _row("U2", "S2", "impression", "P3", 1),
+        ]
     )
-    value, n = ranking_auc(_FixedRanker({"P1": 0.9, "P2": 0.1, "P3": 0.2}), labeled, T0)
+    labeled = window.assign(clicked=[1, 0, 1, 0])
+    ranker = _FixedRanker({"P1": 0.9, "P2": 0.1, "P3": 0.2})
+    value, n = ranking_auc(ranker, _store(), labeled, window)
     assert (value, n) == (1.0, 4)
     one_sided = labeled.assign(clicked=0)
-    assert ranking_auc(_FixedRanker({}), one_sided, T0) == (None, 4)
+    assert ranking_auc(_FixedRanker({}), _store(), one_sided, window) == (None, 4)
+
+
+def test_ranking_auc_replays_events_before_each_impression() -> None:
+    window = pd.DataFrame(
+        [
+            _row("U1", "S1", "view", "P9", 0),
+            _row("U1", "S1", "impression", "P1", 1),
+            _row("U1", "S1", "impression", "P2", 1),
+            _row("U1", "S1", "view", "P1", 2),
+            _row("U1", "S1", "view", "P8", 3),
+            _row("U1", "S1", "impression", "P3", 4),
+            _row("U1", "S1", "view", "P7", 4),  # 같은 시각 이벤트는 채점 전에 넣지 않는다
+        ]
+    )
+    labeled = click_labels(window, pd.Timestamp(T0 + timedelta(minutes=10)))
+    store = _store()
+    ranker = _StateRanker(store)
+    value, n = ranking_auc(ranker, store, labeled, window)
+    # 노출 요청 2개: 1분(이전 view 1개), 4분(이전 view 3개). 노출 자체는 행동 이력 수에 안 들어간다
+    assert ranker.seen == [
+        ("U1", 1, T0 + timedelta(minutes=1)),
+        ("U1", 3, T0 + timedelta(minutes=4)),
+    ]
+    assert n == 3 and value is not None
 
 
 def test_improvement_and_verdict() -> None:

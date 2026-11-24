@@ -16,6 +16,9 @@ C·D의 오프라인 러너(src/recommendation/pipeline.py OfflineRunner)로 API
     cold 사용자는 Two-Tower를 거치지 않는다 (인기·트렌딩 폴백).
   - Stage 2 Ranking AUC: 평가 구간 노출(impression)마다 Ranker 점수와 클릭 라벨(같은 세션에서
     노출 이후 같은 상품 view, scripts.build_ranking_samples와 같은 규칙)로 계산한다.
+    노출 요청(사용자·세션·시각)마다 그 시각 직전까지의 이벤트를 FeatureStore에 반영하고
+    request_time = 노출 시각으로 채점한다. 서빙에서 그 노출을 만들 때 Ranker가 본 상태와 같고,
+    C의 VALID AUC(ranking/train_v2, dataset_v2.replay_states)와 같은 기준이다.
   - 최종 @recommend_k 지표 (HitRate·NDCG·Coverage): cold를 포함한 전체 사용자. 각 전략이 실제로
     내놓는 목록(cold 사용자는 폴백)을 그대로 잰다. Coverage 분모는 as_of까지 등록된 상품 수.
   - 베이스라인: popular(인기순), two_tower_only(후보 생성만).
@@ -47,6 +50,7 @@ import numpy as np
 import pandas as pd
 
 from src.common.config import get_config, get_path
+from src.contracts.features import FeatureStore
 from src.contracts.model_registry import ModelName
 from src.contracts.pipeline import (
     STRATEGY_FULL_PIPELINE,
@@ -54,7 +58,7 @@ from src.contracts.pipeline import (
     STRATEGY_TWO_TOWER_ONLY,
     RecommendationResult,
 )
-from src.contracts.recommendation import RankingContext, SessionState
+from src.contracts.recommendation import RankingContext
 from src.contracts.schemas import SplitMeta
 from src.evaluation.metrics import auc, coverage, hit_rate_at_k, ndcg_at_k, recall_at_k
 
@@ -173,15 +177,37 @@ def stage_recall(
     return recall_at_k(lists, relevant, k), len(lists), empty
 
 
-def ranking_auc(ranker: Any, labeled: pd.DataFrame, as_of: datetime) -> tuple[float | None, int]:
-    """노출별 Ranker 점수로 AUC. 라벨이 한쪽뿐이면 None."""
+def ranking_auc(
+    ranker: Any, store: FeatureStore, labeled: pd.DataFrame, window: pd.DataFrame
+) -> tuple[float | None, int]:
+    """노출별 Ranker 점수로 AUC. 라벨이 한쪽뿐이면 None.
+
+    store는 as_of 시점 상태(러너의 FeatureStore)다. 노출 요청(사용자·세션·시각)을 시각순으로
+    돌면서, 그 시각보다 앞선 평가 구간 이벤트(window)를 store에 넣고 채점한다 (같은 시각 이벤트는
+    넣지 않는다). store를 바꾸므로 추천 전략 실행이 모두 끝난 뒤에 부른다.
+    """
     if labeled.empty or labeled["clicked"].nunique() < 2:
         return None, len(labeled)
-    context = RankingContext(request_time=as_of, session=SessionState())
+    # 러너 모듈은 torch를 불러오므로 여기서 import한다 (main과 같은 이유)
+    from src.recommendation.pipeline import events_from_frame
+
+    events = window.sort_values("timestamp", kind="stable").reset_index(drop=True)
+    stamps = events["timestamp"]
+    cursor = 0
     scores = np.empty(len(labeled), dtype=np.float64)
-    for user_id, group in labeled.groupby("user_id", sort=False):
+    requests = labeled.groupby(["timestamp", "user_id", "session_id"], sort=True)
+    for (when, user_id, _), group in requests:
+        end = int(stamps.searchsorted(when, side="left"))
+        if end > cursor:
+            store.ingest(events_from_frame(events.iloc[cursor:end]))
+            cursor = end
+        user = str(user_id)
+        context = RankingContext(
+            request_time=pd.Timestamp(when).to_pydatetime(),
+            session=store.get(user).session_state(),
+        )
         pids = [str(p) for p in group["product_id"]]
-        scores[group.index.to_numpy()] = ranker.score(str(user_id), pids, context)
+        scores[group.index.to_numpy()] = ranker.score(user, pids, context)
     labels = labeled["clicked"].astype(int).tolist()
     return auc(labels, scores.tolist()), len(labeled)
 
@@ -451,7 +477,8 @@ def main(argv: list[str] | None = None) -> int:
     full = runs[STRATEGY_FULL_PIPELINE]
     recall_value, n_recall, n_empty = stage_recall(full.results, users, warm, truth, candidate_k)
     labeled = click_labels(window, pd.Timestamp(label_end))
-    auc_value, n_auc = ranking_auc(services.models.ranker, labeled, as_of)
+    # 마지막에 부른다: 평가 구간 이벤트를 러너의 FeatureStore에 넣으며 채점한다
+    auc_value, n_auc = ranking_auc(services.models.ranker, services.feature_store, labeled, window)
     logger.info(
         "Stage: Recall@%d %s (warm %d명, 후보 0개 %d명), Ranking AUC %s (노출 %d건)",
         candidate_k,
