@@ -32,6 +32,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 EVAL_FILES = {
     "search": "search_eval.json",
     "abtest": "abtest_report.json",
+    "offline_online": "offline_online.json",  # python -m src.abtest.offline_online
 }
 # 추천 성능: 오프라인 평가 보고서. 앞에 있는 split을 먼저 쓴다 (최종 보고는 test)
 RECOMMEND_FILES = ("offline_evaluation_test.json", "offline_evaluation_valid.json")
@@ -272,7 +273,7 @@ def _load_recommend() -> tuple[dict[str, Any] | None, Path]:
 def load_result(kind: str, use_sample: bool = False) -> tuple[dict[str, Any] | None, Path]:
     """(결과 dict, 읽은 경로 또는 기대 경로). 파일이 없거나 깨지면 (None, 경로).
 
-    kind: "search" | "recommend" | "abtest"
+    kind: "search" | "recommend" | "abtest" | "offline_online"
     """
     if kind == "recommend":
         data, path = _load_recommend()

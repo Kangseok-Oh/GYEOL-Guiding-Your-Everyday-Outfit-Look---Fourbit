@@ -168,7 +168,7 @@ abtest:
   test: chi_square             # (명세) chi_square | z_test
   # 실험 실행 (python -m src.abtest.experiment). B만 쓴다
   experiment: strategy_compare
-  strategies: [popular, full_pipeline]   # 첫 번째가 control (src/contracts/pipeline.py STRATEGY_*)
+  strategies: [popular, two_tower_only, full_pipeline]   # 첫 번째가 control. 3개여야 오프라인과 순위 비교 가능 (src/contracts/pipeline.py STRATEGY_*)
   n_users: 1000
   rounds: 3                    # 사용자당 요청 횟수
   interval_minutes: 60         # 라운드 간격 (시뮬레이션 시각)
