@@ -20,6 +20,7 @@ use_sample = st.sidebar.checkbox("샘플 데이터로 미리보기", value=False
 search_result, search_path = load_result("search", use_sample)
 recommend_result, recommend_path = load_result("recommend", use_sample)
 abtest_result, abtest_path = load_result("abtest", use_sample)
+offline_online, _ = load_result("offline_online", use_sample)
 
 
 def _missing(path: Path) -> None:
@@ -233,8 +234,52 @@ else:
     st.caption("검정 단위는 사용자다: 클릭·구매한 사용자 / 배정된 사용자 (노출 단위는 참고용)")
     for c in abtest_result.get("comparisons", []):
         sig = "✅ 유의함" if c["significant"] else "❌ 유의하지 않음"
+        who = (
+            f"{c['treatment']} vs {arms[0]['name']} · "
+            if c.get("treatment") and len(arms) > 2
+            else ""
+        )
         st.markdown(
-            f"- **{c['metric'].upper()}**: p-value `{c['p_value']:.4f}` "
+            f"- {who}**{c['metric'].upper()}**: p-value `{c['p_value']:.4f}` "
             f"({c['test']}, {sig}), "
             f"CI [{c['ci_low']:+.2%}, {c['ci_high']:+.2%}], Lift {c['lift']:+.1%}"
         )
+
+    if offline_online is not None:
+        st.subheader("오프라인 평가와 비교")
+        st.caption(
+            "같은 전략을 오프라인(로그의 다음 구매)과 온라인(A/B 시뮬레이터 반응)에서 비교합니다. "
+            f"control: {offline_online['control']}"
+        )
+        table = pd.DataFrame(offline_online["strategies"])
+        show = {
+            "strategy": "전략",
+            "offline/hitrate_at_50": "HitRate@50 (오프라인)",
+            "offline/ndcg_at_50": "NDCG@50 (오프라인)",
+            "online/user_ctr": "CTR(사용자, 온라인)",
+            "online/user_cvr": "CVR(사용자, 온라인)",
+        }
+        table = table[[c for c in show if c in table]].rename(columns=show)
+        st.dataframe(
+            table.style.format(
+                {c: "{:.2%}" if "온라인" in c else "{:.4f}" for c in table.columns if c != "전략"}
+            ),
+            hide_index=True,
+            use_container_width=True,
+        )
+        for a in offline_online.get("agreement", []):
+            if a["offline"] in ("hitrate_at_50", "ndcg_at_50") and a["online"] in (
+                "user_ctr",
+                "user_cvr",
+            ):
+                tau = (
+                    f", 순위 상관 τ {a['kendall_tau']:+.2f}"
+                    if a.get("kendall_tau") is not None
+                    else ""
+                )
+                st.markdown(
+                    f"- **{a['offline']} ↔ {a['online']}**: control 대비 개선 방향 일치 "
+                    f"{a['direction_agree']}/{a['direction_total']}{tau}"
+                )
+        for note in offline_online.get("notes", []):
+            st.caption(f"참고: {note}")

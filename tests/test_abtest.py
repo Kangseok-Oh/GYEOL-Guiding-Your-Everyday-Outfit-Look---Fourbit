@@ -328,3 +328,17 @@ def _runner_with(**kwargs: object) -> ABRunner:
         n_items=1,
         **kwargs,  # type: ignore[arg-type]
     )
+
+
+def test_runner_labels_comparisons_by_treatment_with_three_arms() -> None:
+    arms = {
+        name: _FixedRecommender(name, [f"P{prefix}{i:03d}" for i in range(4)])
+        for name, prefix in (("control", "0000000"), ("t1", "0000001"), ("t2", "0000002"))
+    }
+    runner = ABRunner(arms, _LikedOnlySimulator(), experiment="exp3", n_items=4)
+    report = runner.run([ABRequest(f"U{i:05d}", T0 + timedelta(hours=i)) for i in range(300)])
+    assert report.comparison_arms == ["t1", "t1", "t2", "t2"]
+    data = report.to_dict()
+    assert [c["treatment"] for c in data["comparisons"]] == ["t1", "t1", "t2", "t2"]  # type: ignore[index]
+    text = format_report(report)
+    assert "t1 vs control" in text and "t2 vs control" in text
