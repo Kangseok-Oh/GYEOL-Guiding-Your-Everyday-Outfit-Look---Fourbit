@@ -54,6 +54,17 @@ def _ms(start: float) -> float:
     return (time.perf_counter() - start) * 1000.0
 
 
+def _scores_below(lowest: float, m: int) -> list[float]:
+    """lowest보다 낮고 내림차순인 점수 m개. 뒤에 붙이는 폴백·신규 상품의 정렬용 점수다.
+
+    API score로 그대로 나가므로, lowest가 양수(DeepFM 확률, 폴백 순위 점수)면 (0, lowest) 안의
+    양수로 준다. lowest가 0 이하인 점수 체계(로짓 등)에서만 lowest - 1, lowest - 2, ...를 쓴다.
+    """
+    if lowest > 0:
+        return [lowest * (m - j) / (m + 1) for j in range(m)]
+    return [lowest - 1.0 - j for j in range(m)]
+
+
 class StagedRecommender:
     name = STRATEGY_FULL_PIPELINE
 
@@ -125,8 +136,9 @@ class StagedRecommender:
                     f for f in self._cold_start.items()
                     if f.product_id in self._catalog and f.product_id not in taken
                 ]  # fmt: skip
-                ranked += [self._scored(f.product_id, lowest - 1.0 - i) for i, f in
-                           enumerate(extra)]  # fmt: skip
+                below = _scores_below(lowest, len(extra))
+                ranked += [self._scored(f.product_id, s) for f, s in zip(extra, below,
+                           strict=True)]  # fmt: skip
                 reasons = {f.product_id: f.reason for f in extra}
             items = _retag(self._reranker.rerank(user_id, ranked, n), reasons)
             reranking_ms = _ms(start)
@@ -152,9 +164,10 @@ class StagedRecommender:
         ranked = [self._scored(f.product_id, f.score) for f in fallback]
         reasons = {f.product_id: f.reason for f in fallback}
         # 신규 상품은 폴백 목록 뒤에 둔다 (인기 순위를 바꾸지 않고 보장·탐색 대상만 넓힌다)
-        lowest = min((f.score for f in fallback), default=0.0)
-        for pid in self._inject(user_id, reasons.keys()):
-            ranked.append(self._scored(pid, lowest - 1.0))
+        lowest = min((f.score for f in fallback), default=1.0)
+        fresh = self._inject(user_id, reasons.keys())
+        for pid, score in zip(fresh, _scores_below(lowest, len(fresh)), strict=True):
+            ranked.append(self._scored(pid, score))
             reasons[pid] = Reason.NEW_ITEM
         return ranked, reasons
 
