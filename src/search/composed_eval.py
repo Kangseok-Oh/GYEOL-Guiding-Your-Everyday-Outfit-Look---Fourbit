@@ -20,10 +20,12 @@ normalize(텍스트 + 이미지)라서 이미지 벡터 = 2(m·t)m − t다 (m: 
 import argparse
 import json
 import logging
+import re
 import time
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -31,7 +33,12 @@ import pandas as pd
 
 from src.common.config import get_config, get_path
 from src.evaluation.metrics import graded_ndcg_at_k, hit_rate_at_k, recall_at_k
-from src.search.composed import ComposedSearcher, ComposedSettings, Vocabulary
+from src.search.composed import (
+    ComposedSearchEngine,
+    ComposedSearcher,
+    ComposedSettings,
+    Vocabulary,
+)
 from src.search.composed_testset import (
     ComposedBenchmarkSettings,
     ComposedQuery,
@@ -112,7 +119,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="수정형 검색 평가")
     parser.add_argument("--split", choices=("valid", "test"), default="valid")
     parser.add_argument("--grid", action="store_true", help="후보 수·유지 보너스 조합 비교 (valid)")
+    parser.add_argument(
+        "--photo-dir",
+        type=Path,
+        default=None,
+        help="참조 상품 사진 폴더(<앞 3자리>/<상품번호>.jpg). 주면 사진이 있는 질의만, "
+        "복원 벡터·실제 사진·변형 사진(자르기·반전·밝기)으로 각각 잰다",
+    )
     args = parser.parse_args()
+    if args.photo_dir is not None:
+        run_photo_check(args.split, args.photo_dir)
+        return
     if args.grid and args.split != "valid":
         raise SystemExit("튜닝(--grid)은 valid로만 한다 (AGENTS.md 8장).")
 
@@ -223,6 +240,102 @@ def _find_clip(engine: Any) -> ClipSearchEngine:
     if not isinstance(engine, ClipSearchEngine):
         raise RuntimeError("CLIP 검색 엔진을 찾지 못했다. 인덱스를 확인한다.")
     return engine
+
+
+def run_photo_check(split: str, photo_dir: Path) -> None:
+    """참조 사진 조건 확인.
+
+    복원 벡터가 실제 사진과 같은지, 사용자가 찍은 듯 변형하면 얼마나 떨어지는지 잰다.
+
+    결과: data/eval/composed_photo_check_<split>.json
+    """
+    from PIL import Image
+
+    from src.common.seed import make_rng
+    from src.search.testset import augment_query_image
+    from src.serving.catalog import load_catalog
+
+    config = get_config()
+    bench = ComposedBenchmarkSettings.from_config(config)
+    engine = load_search_engine(config)
+    if not isinstance(engine, ComposedSearchEngine):
+        raise SystemExit("search.composed.enabled가 꺼져 있다.")
+    clip = _find_clip(engine)
+    searcher = engine.searcher
+    index = clip._index
+    ids = np.array(index.product_ids)
+    pos = {p: i for i, p in enumerate(ids)}
+    catalog = {p.product_id: p for p in load_catalog(config).all()}
+    products = pd.DataFrame([p.model_dump() for p in catalog.values()])
+    attrs = product_attributes(products).loc[ids]
+
+    def photo_path(product_id: str) -> Path | None:
+        m = re.search(r"(\d{10})", catalog[product_id].image_path)
+        return photo_dir / m.group(1)[:3] / f"{m.group(1)}.jpg" if m else None
+
+    queries = [
+        q
+        for q in load_testset(get_path("composed_testset", config))
+        if q.split == split and (path := photo_path(q.ref_id)) is not None and path.is_file()
+    ]
+    if not queries:
+        raise SystemExit(f"사진이 있는 {split} 질의가 없다: {photo_dir}")
+    logger.info("사진이 있는 %s 질의 %d개", split, len(queries))
+    vectors = np.load(get_path("index_dir", config) / VECTORS_FILE, mmap_mode="r")
+    titles = [product_title(catalog[q.ref_id]) for q in queries]
+    recovered = reference_image_vectors(clip, vectors, pos, titles, [q.ref_id for q in queries])
+
+    def load(q: ComposedQuery) -> Image.Image:
+        path = photo_path(q.ref_id)
+        assert path is not None
+        return Image.open(path).convert("RGB")
+
+    real = np.concatenate([clip.encode_query(None, load(q)) for q in queries])
+    augmented = np.concatenate(
+        [
+            clip.encode_query(None, augment_query_image(load(q), make_rng(f"photo:{q.query_id}")))
+            for q in queries
+        ]
+    )
+    w = float(config["search"]["hybrid_text_weight"])
+    text_vec = clip._embedder.encode_texts([q.text for q in queries])
+    runs: dict[str, list[list[str]]] = {}
+    summary: dict[str, Any] = {
+        "cosine_recovered_vs_real": float((recovered * real).sum(axis=1).mean())
+    }
+    for name, image in (("recovered", recovered), ("real", real), ("augmented", augmented)):
+        hybrid = [
+            [p for p, _ in r] for r in index.search(l2_normalize(w * text_vec + (1 - w) * image), K)
+        ]
+        runs[f"hybrid/{name}"] = hybrid
+        out = []
+        for i, q in enumerate(queries):
+            parsed = searcher.parse(q.text)
+            out.append(
+                [h.product_id for h in searcher.search(image[i : i + 1], parsed, K)]
+                if parsed
+                else hybrid[i]
+            )
+        runs[f"composed/{name}"] = out
+        top1 = index.search(image, 1)
+        summary[f"anchor_is_reference/{name}"] = float(
+            np.mean([r[0][0] == q.ref_id for r, q in zip(top1, queries, strict=True)])
+        )
+    rows = score_runs(runs, queries, [gains(q, attrs, bench) for q in queries], ids)
+    out_path = get_path("data_dir", config) / "eval" / f"composed_photo_check_{split}.json"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps({"split": split, "n_queries": len(queries), "summary": summary, "rows": rows},
+                   ensure_ascii=False, indent=1),
+        encoding="utf-8",
+    )  # fmt: skip
+    table = pd.DataFrame(rows)
+    logger.info(
+        "결과 저장: %s\n%s\n%s",
+        out_path,
+        summary,
+        table[table.kind == "all"].drop(columns=["kind"]).round(3).to_string(index=False),
+    )
 
 
 if __name__ == "__main__":

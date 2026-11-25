@@ -223,6 +223,10 @@ class ComposedSearchEngine:
         self._encode_image = encode_image
         self._searcher = searcher
 
+    @property
+    def searcher(self) -> ComposedSearcher:
+        return self._searcher
+
     def search(self, text: str | None, image: Image.Image | None, k: int) -> list[SearchHit]:
         if text is None or image is None or k <= 0:
             return self._inner.search(text, image, k)
