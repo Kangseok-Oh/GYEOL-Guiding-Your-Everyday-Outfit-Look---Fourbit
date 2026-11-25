@@ -169,11 +169,11 @@ abtest:
   test: chi_square             # (명세) chi_square | z_test
   # 실험 실행 (python -m src.abtest.experiment). B만 쓴다
   experiment: strategy_compare
-  strategies: [popular, full_pipeline]   # 첫 번째가 control (src/contracts/pipeline.py STRATEGY_*)
+  strategies: [popular, two_tower_only, full_pipeline]   # 첫 번째가 control. 3개여야 오프라인과 순위 비교 가능 (src/contracts/pipeline.py STRATEGY_*)
   n_users: 1000
   rounds: 3                    # 사용자당 요청 횟수
   interval_minutes: 60         # 라운드 간격 (시뮬레이션 시각)
-  n_items: 50                  # 요청당 추천 수 (명세 HitRate@50과 맞춤)
+  n_items: 10                  # 요청당 추천 수. 시뮬레이터 데이터 생성과 같은 10개 (decisions.md "A/B 추천 개수")
   simulator: category_affinity # 임시 시뮬레이터. A 시뮬레이터가 들어오면 "모듈:함수"로 바꾼다
   affinity_simulator:          # 임시 시뮬레이터 반응 확률 (src/abtest/simulator.py)
     base_ctr: 0.01             # 1위 상품, 관심 없는 중분류일 때 클릭 확률 (50개 목록에서 사용자 CTR이 포화되지 않게)
