@@ -35,6 +35,10 @@ EVAL_FILES = {
 }
 # 추천 성능: 오프라인 평가 보고서. 앞에 있는 split을 먼저 쓴다 (최종 보고는 test)
 RECOMMEND_FILES = ("offline_evaluation_test.json", "offline_evaluation_valid.json")
+# 수정형 검색: src/search/composed_eval.py 결과. test(최종)를 valid보다 먼저 쓴다
+COMPOSED_FILES = ("composed_eval_test.json", "composed_eval_valid.json")
+# 검색 체험: API 주소. GYEOL_API_URL이 없으면 Docker 서비스 이름, 그다음 로컬 순서로 시도한다
+API_URLS = ("http://api:8000", "http://localhost:8000")
 
 # AGENTS.md 8장 목표
 TARGETS = {
@@ -156,6 +160,84 @@ SAMPLE: dict[str, dict[str, Any]] = {
         "offline_latency_p95_ms": 95.0,
         "warnings": ["valid 결과다. 최종 보고 수치는 --split test로 한 번만 낸다."],
     },
+    "composed": {
+        "split": "test",
+        "n_queries": 1200,
+        "rows": [
+            {
+                "method": "image_only",
+                "kind": "all",
+                "n": 1200,
+                "gndcg_at_10": 0.052,
+                "hit_at_10_exact": 0.209,
+                "recall_at_10_same_design": 0.187,
+            },
+            {
+                "method": "hybrid/text",
+                "kind": "all",
+                "n": 1200,
+                "gndcg_at_10": 0.121,
+                "hit_at_10_exact": 0.31,
+                "recall_at_10_same_design": 0.175,
+            },
+            {
+                "method": "composed(n=1000,bonus=0.1)/text",
+                "kind": "all",
+                "n": 1200,
+                "gndcg_at_10": 0.793,
+                "hit_at_10_exact": 0.886,
+                "recall_at_10_same_design": 0.648,
+            },
+            {
+                "method": "hybrid/paraphrase",
+                "kind": "all",
+                "n": 1200,
+                "gndcg_at_10": 0.096,
+                "hit_at_10_exact": 0.266,
+                "recall_at_10_same_design": 0.159,
+            },
+            {
+                "method": "composed(n=1000,bonus=0.1)/paraphrase",
+                "kind": "all",
+                "n": 1200,
+                "gndcg_at_10": 0.789,
+                "hit_at_10_exact": 0.882,
+                "recall_at_10_same_design": 0.648,
+            },
+            {"method": "image_only", "kind": "color", "n": 150, "gndcg_at_10": 0.038},
+            {"method": "hybrid/text", "kind": "color", "n": 150, "gndcg_at_10": 0.298},
+            {
+                "method": "composed(n=1000,bonus=0.1)/text",
+                "kind": "color",
+                "n": 150,
+                "gndcg_at_10": 0.833,
+            },
+            {"method": "image_only", "kind": "tone", "n": 150, "gndcg_at_10": 0.157},
+            {"method": "hybrid/text", "kind": "tone", "n": 150, "gndcg_at_10": 0.102},
+            {
+                "method": "composed(n=1000,bonus=0.1)/text",
+                "kind": "tone",
+                "n": 150,
+                "gndcg_at_10": 0.915,
+            },
+            {"method": "image_only", "kind": "category", "n": 150, "gndcg_at_10": 0.017},
+            {"method": "hybrid/text", "kind": "category", "n": 150, "gndcg_at_10": 0.083},
+            {
+                "method": "composed(n=1000,bonus=0.1)/text",
+                "kind": "category",
+                "n": 150,
+                "gndcg_at_10": 0.736,
+            },
+            {"method": "image_only", "kind": "sleeve", "n": 150, "gndcg_at_10": 0.012},
+            {"method": "hybrid/text", "kind": "sleeve", "n": 150, "gndcg_at_10": 0.111},
+            {
+                "method": "composed(n=1000,bonus=0.1)/text",
+                "kind": "sleeve",
+                "n": 150,
+                "gndcg_at_10": 0.893,
+            },
+        ],
+    },
     "abtest": {
         "experiment": "exp1",
         "n_items": 50,
@@ -269,16 +351,63 @@ def _load_recommend() -> tuple[dict[str, Any] | None, Path]:
     return None, candidates[0]
 
 
+def _load_composed() -> tuple[dict[str, Any] | None, Path]:
+    candidates = [eval_dir() / name for name in COMPOSED_FILES]
+    for path in candidates:
+        data = _read_dict(path) if path.is_file() else None
+        if data is not None and isinstance(data.get("rows"), list):
+            return data, path
+    return None, candidates[0]
+
+
 def load_result(kind: str, use_sample: bool = False) -> tuple[dict[str, Any] | None, Path]:
     """(결과 dict, 읽은 경로 또는 기대 경로). 파일이 없거나 깨지면 (None, 경로).
 
-    kind: "search" | "recommend" | "abtest"
+    kind: "search" | "composed" | "recommend" | "abtest"
     """
     if kind == "recommend":
         data, path = _load_recommend()
+    elif kind == "composed":
+        data, path = _load_composed()
     else:
         path = eval_dir() / EVAL_FILES[kind]
         data = _read_dict(path) if path.is_file() else None
     if data is None and use_sample:
         return SAMPLE.get(kind), path
     return data, path
+
+
+def product_image_file(image_path: str) -> Path | None:
+    """상품표의 image_path(".\\images\\010\\x.jpg" 또는 "images/010/x.jpg") → data/ 아래 파일."""
+    parts = [p for p in image_path.replace("\\", "/").split("/") if p not in ("", ".")]
+    if not parts or ".." in parts or ":" in parts[0]:
+        return None
+    return _PROJECT_ROOT.joinpath("data", *parts)
+
+
+def api_search(
+    text: str | None, image: bytes | None, top_k: int = 10, timeout: float = 10.0
+) -> tuple[dict[str, Any] | None, str | None]:
+    """POST /api/search. (응답, 오류 메시지). GYEOL_API_URL > API_URLS 순서로 시도한다."""
+    import base64
+    import urllib.error
+    import urllib.request
+
+    body: dict[str, Any] = {"top_k": top_k}
+    if text:
+        body["query_text"] = text
+    if image:
+        body["image_base64"] = base64.b64encode(image).decode()
+    data = json.dumps(body).encode()
+    override = os.environ.get("GYEOL_API_URL")
+    errors = []
+    for base in (override,) if override else API_URLS:
+        req = urllib.request.Request(
+            f"{base.rstrip('/')}/api/search", data, {"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read()), None
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            errors.append(f"{base}: {e}")
+    return None, "검색 API에 연결하지 못했습니다 (" + "; ".join(errors) + ")"
