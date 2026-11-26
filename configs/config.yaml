@@ -134,6 +134,12 @@ deepfm:                        # (팀) Part C Stage 2 랭킹. decisions.md "Deep
     patience: 3                # TRAIN 내부 시간순 holdout AUC가 이 epoch 수 동안 개선되지 않으면 중단
     threads: 4                 # torch CPU 스레드 수 고정 (재현성)
     holdout_fraction: 0.2      # TRAIN 마지막 20%(시간순)를 선택용 holdout으로
+  item_stats:                  # (팀) 상품 과거 노출·클릭 통계 피처 (train_v3, 아티팩트 형식 3). decisions.md "DeepFM 상품 CTR 피처"
+    feature_set: ctr           # none | ctr(평활 CTR 1개) | all(노출·클릭·평활 CTR·7일 감쇠 노출·클릭 5개). TRAIN holdout으로 고름
+    half_life_days: 7.0        # 감쇠 노출·클릭 반감기 (recommendation.popularity.popular_window_days와 같은 값)
+    prior_min_impressions: 5   # 평활 사전값(적률법) 추정에 쓰는 상품의 최소 노출 수
+    prior_strength_min: 1.0    # 평활 강도 a 하한
+    prior_strength_max: 1000.0 # 평활 강도 a 상한
 
 session_gru:                   # (팀) Part C 세션 인코더. 목표 = 세션 접두 조회로 다음 조회의 (대분류, 소분류) 셀 예측
   embedding_dim: 16            # (팀) 클릭 속성(대분류·셀·색상·가격 분위)별 임베딩 차원
