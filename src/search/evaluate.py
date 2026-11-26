@@ -393,11 +393,12 @@ def main() -> None:
         )
         n_composed = 0
         for i, q in enumerate(inputs):
-            if q.text is None or vectors[i].image_vec is None:
+            image_vec = vectors[i].image_vec
+            if q.text is None or image_vec is None:
                 continue
             parsed = searcher.parse(q.text)
             if parsed:
-                hits = searcher.search(vectors[i].image_vec, parsed, args.k)
+                hits = searcher.search(image_vec, parsed, args.k)
                 ranked[i] = [h.product_id for h in hits]
                 n_composed += 1
         logger.info("[%s] 수정형 검색으로 처리한 쿼리 %d개", args.split, n_composed)
