@@ -8,6 +8,8 @@
 - 최종 평가의 `p95_ms`는 서빙과 같은 검색 엔진의 `search()` 한 건 전체 시간이다 (쿼리 인코딩 +
   벡터 검색 + BM25 + 결합). 대시보드가 이 값을 응답 시간 목표와 비교한다. 벡터 검색만 잰 시간은
   `vector_p95_ms`에 따로 남긴다. 스윕(--tune)의 `p95_ms`는 벡터 검색 시간이다.
+- 최종 평가는 서빙과 같은 규칙을 따른다: 텍스트 전용 쿼리는 BM25와 결합하고(search.fusion),
+  사진 + 문구 쿼리는 문구에서 속성 변경을 읽으면 수정형 검색으로 찾는다(search.composed).
 - 쿼리 임베딩은 한 번만 계산해 두고 스윕에서는 인덱스 파라미터(nprobe·efSearch)와
   하이브리드 가중치만 바꾼다. product_text_weight는 상품 벡터를 바꾸므로
   인덱스를 다시 빌드해야 해서 이 스크립트 범위 밖이다.
@@ -33,6 +35,7 @@ from src.common.latency import LatencyReport, measure_latency, summarize_ms
 from src.common.seed import make_rng
 from src.contracts.schemas import Product
 from src.contracts.search import SearchEngine
+from src.search.composed import ComposedSearchEngine, ComposedSearcher, ComposedSettings
 from src.search.embedding import Embedder, l2_normalize
 from src.search.fusion import FusionSearchEngine, FusionSettings, rrf_fuse
 from src.search.images import product_image_file
@@ -380,6 +383,28 @@ def main() -> None:
                 hits = rrf_fuse(vec_ranked[i], text_ids, fusion.bm25_weight, fusion.rrf_k, args.k)
                 ranked[i] = [h.product_id for h in hits]
         engine = FusionSearchEngine(engine, bm25, fusion)
+    composed = ComposedSettings.from_config(config)
+    if composed.enabled:
+        # 서빙과 같은 규칙: 사진 + 문구에서 속성 변경을 읽으면 수정형 검색 (src/search/composed.py)
+        import pandas as pd
+
+        searcher = ComposedSearcher.from_products(
+            index, pd.DataFrame([p.model_dump() for p in products]), composed
+        )
+        n_composed = 0
+        for i, q in enumerate(inputs):
+            if q.text is None or vectors[i].image_vec is None:
+                continue
+            parsed = searcher.parse(q.text)
+            if parsed:
+                hits = searcher.search(vectors[i].image_vec, parsed, args.k)
+                ranked[i] = [h.product_id for h in hits]
+                n_composed += 1
+        logger.info("[%s] 수정형 검색으로 처리한 쿼리 %d개", args.split, n_composed)
+        clip_engine = ClipSearchEngine(embedder, index, w)
+        engine = ComposedSearchEngine(
+            engine, lambda image: clip_engine.encode_query(None, image), searcher
+        )
     lat_cfg = config["latency"]
     latency = measure_search_latency(
         engine, inputs, args.k, int(lat_cfg["warmup_calls"]), int(lat_cfg["measured_calls"])
@@ -400,6 +425,7 @@ def main() -> None:
     report["p50_ms"] = latency.p50_ms
     report["vector_p95_ms"] = summarize_ms(samples).p95_ms
     report["fusion"] = fusion.enabled
+    report["composed"] = composed.enabled
     logger.info(
         "[%s] MRR %.3f NDCG %.3f (%s, 검색 p95 %.1fms / p50 %.1fms, 벡터 검색만 p95 %.1fms)",
         args.split,
