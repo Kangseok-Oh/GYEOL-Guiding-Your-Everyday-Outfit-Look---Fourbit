@@ -16,6 +16,7 @@ paths:
   models_dir: models           # models/<model>/v<N>/ + meta.json
   index_dir: models/faiss
   search_testset: data/processed/search_testset.parquet   # B 검색 평가 테스트셋 (python -m src.search.testset)
+  composed_testset: data/processed/composed_testset.json  # B 수정형 검색 벤치마크 (python -m src.search.composed_testset)
   reports_dir: docs
 
 data:
@@ -57,6 +58,24 @@ search:
     n_paraphrase: 300
     n_image: 200
     n_hybrid: 200
+  composed:                    # (B) 수정형 검색. decisions.md "수정형 검색"
+    enabled: true              # 사진 + 문구 검색에서 문구가 속성 변경이면 수정형 방식으로 찾는다
+    candidates: 1000           # 사진으로 뽑는 후보 수 (valid 튜닝: 300보다 gNDCG@10 0.55 → 0.71)
+    keep_bonus: 0.1            # 정렬 점수 = 사진 유사도 + 참조 상품과 같은 속성 수 × 이 값 (valid 튜닝)
+    price_ratio: 0.7           # "더 저렴한 걸로": 참조 가격의 이 비율 이하
+    benchmark:                 # 평가 벤치마크 (python -m src.search.composed_testset)
+      valid_ratio: 0.5         # 참조 상품의 디자인 단위로 valid(튜닝)/test(최종 보고) 분할
+      per_type: 150            # 질의 종류(색상·밝기·종류·대상·소매·후드·가격·색상+소매)별 split당 질의 수
+      partial_min_matches: 2   # 1점: 목표 속성이 맞고 나머지 비교 속성 중 이 개수 이상 같음
+      category_swaps:          # 종류 변경 질의로 쓰는 소분류 쌍 (양방향)
+        - [바지, 반바지]
+        - [드레스, 치마]
+        - [티셔츠, 탱크톱]
+        - [스웨터, 가디건]
+        - [블라우스, 셔츠]
+        - [자켓, 코트]
+      sleeve_categories: [티셔츠, 상의, 블라우스, 셔츠, 드레스, 스웨터, 탱크톱, 후드, 가디건, 점프수트/플레이수트, 바디수트]
+      hood_categories: [스웨터, 자켓, 코트, 가디건, 상의, 티셔츠]
 
 recommendation:
   default_top_n: 10            # (명세)
@@ -67,15 +86,16 @@ recommendation:
     mab_algorithm: epsilon_greedy  # (명세) epsilon_greedy | ucb
     epsilon: 0.1                   # (TBD)
     cold_start_min_events: 5       # (명세) 이력 5개 미만은 인기+트렌딩
+    cold_start_trending_every: 9   # (팀) cold start 폴백: 인기 N개마다 트렌딩 1개 (decisions.md "cold start 폴백 개선")
     new_item_days: 7               # (명세) 등록 7일 이내 노출 보장
     new_item_candidates: 20        # (팀) 후보 생성 뒤 더하는 신규 상품 수. 0이면 끔 (decisions.md "신규 상품 후보 주입")
   strategy: full_pipeline      # (명세) config로 전략 교체
   log_refresh_seconds: 60      # (팀) API가 실시간 이벤트 로그를 이어 읽어 인기·트렌딩·신규 상품 기준 시각을 갱신하는 주기(초). 0이면 끔
   popularity:                  # (팀) 인기·트렌딩 집계. cold start 폴백(D)과 popular 베이스라인(C) 공용
     event_weights: {view: 1.0, cart: 3.0, purchase: 5.0}   # (TBD) impression·search는 집계 제외
-    popular_window_days: 7       # (TBD) 인기: as_of 이전 N일 가중 합
-    trending_recent_days: 1      # (TBD) 트렌딩: 최근 구간
-    trending_baseline_days: 7    # (TBD) 트렌딩: 비교 구간 (최근 구간 바로 앞)
+    popular_window_days: 365     # (팀) 인기: as_of 이전 N일 가중 합 (decisions.md "cold start 폴백 개선")
+    trending_recent_days: 7      # (팀) 트렌딩: 최근 구간
+    trending_baseline_days: 28   # (팀) 트렌딩: 비교 구간 (최근 구간 바로 앞)
     trending_min_score: 5.0      # (TBD) 최근 구간 가중 합이 이보다 작으면 트렌딩 제외
 
 two_tower:                     # (팀) Part C Stage 1 후보 생성. decisions.md "Two-Tower 학습·FAISS 설정"

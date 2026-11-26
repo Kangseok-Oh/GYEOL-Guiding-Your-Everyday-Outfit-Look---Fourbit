@@ -64,15 +64,20 @@ class FakeRanker:
 
 
 def _publish(
-    models_dir: Path, model: ModelName, version: int, valid_end: datetime = TRAINED_UNTIL
+    models_dir: Path,
+    model: ModelName,
+    version: int,
+    train_end: datetime = TRAINED_UNTIL,
+    valid_end: datetime | None = None,
 ) -> None:
     path = version_dir(models_dir, model, version)
     path.mkdir(parents=True)
+    valid_end = valid_end or train_end
     meta = ModelMeta(
         model=model,
         version=version,
         created_at=valid_end + timedelta(hours=1),
-        data=TrainingData(train_end=valid_end, valid_end=valid_end, n_events=10),
+        data=TrainingData(train_end=train_end, valid_end=valid_end, n_events=10),
         metrics={},
         params={},
     )
@@ -184,10 +189,25 @@ def test_initial_load_failure_raises(tmp_path: Path, fallbacks: Fallbacks) -> No
 
 
 def test_offline_rejects_model_trained_past_as_of(tmp_path: Path, fallbacks: Fallbacks) -> None:
-    _publish(tmp_path / "models", "two_tower", 1, valid_end=TRAINED_UNTIL)
-    _set(tmp_path, fallbacks, [], as_of=TRAINED_UNTIL)  # valid_end == as_of는 허용
+    _publish(tmp_path / "models", "two_tower", 1, train_end=TRAINED_UNTIL)
+    _set(tmp_path, fallbacks, [], as_of=TRAINED_UNTIL)  # train_end == as_of는 허용
     with pytest.raises(ValueError, match="leakage"):
         _set(tmp_path, fallbacks, [], as_of=TRAINED_UNTIL - timedelta(days=1))
+
+
+def test_offline_loads_model_tuned_on_valid_for_valid_evaluation(
+    tmp_path: Path, fallbacks: Fallbacks
+) -> None:
+    # TRAIN으로 학습하고 VALID로 튜닝한 최종 모델: VALID 평가(as_of = train_end)에 쓸 수 있다
+    _publish(
+        tmp_path / "models",
+        "two_tower",
+        1,
+        train_end=TRAINED_UNTIL,
+        valid_end=TRAINED_UNTIL + timedelta(days=10),
+    )
+    models = _set(tmp_path, fallbacks, [], as_of=TRAINED_UNTIL)
+    assert models.versions()["two_tower"] == 1
 
 
 def test_offline_does_not_hot_reload(tmp_path: Path, fallbacks: Fallbacks) -> None:
