@@ -70,6 +70,8 @@ recommendation:
     cold_start_trending_every: 9   # (팀) cold start 폴백: 인기 N개마다 트렌딩 1개 (decisions.md "cold start 폴백 개선")
     new_item_days: 7               # (명세) 등록 7일 이내 노출 보장
     new_item_candidates: 20        # (팀) 후보 생성 뒤 더하는 신규 상품 수. 0이면 끔 (decisions.md "신규 상품 후보 주입")
+    exposure_weight: 1.2           # (팀) 노출 벌점: 정렬 키 = log(1+랭킹 순위) + 이 값 × log(1+최근 노출 수). 0이면 끔 (decisions.md "노출 벌점 재랭킹")
+    exposure_half_life_requests: 10000  # (팀) 노출 수가 추천 요청 이만큼마다 절반으로 줄어든다. 0이면 줄지 않음
   strategy: full_pipeline      # (명세) config로 전략 교체
   log_refresh_seconds: 60      # (팀) API가 실시간 이벤트 로그를 이어 읽어 인기·트렌딩·신규 상품 기준 시각을 갱신하는 주기(초). 0이면 끔
   popularity:                  # (팀) 인기·트렌딩 집계. cold start 폴백(D)과 popular 베이스라인(C) 공용

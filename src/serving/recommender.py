@@ -81,12 +81,20 @@ class StagedRecommender:
         candidate_n: int,
         clock: Callable[[], datetime],
         new_items: NewItemInjector | None = None,
+        fallback_reranker: ReRanker | None = None,
     ) -> None:
+        """fallback_reranker: cold start·빈 후보 폴백 목록용 ReRanker (없으면 reranker).
+
+        서빙은 노출 벌점을 끈 ReRanker를 넘긴다. 폴백 목록은 사용자마다 거의 같아서, 벌점을
+        걸면 그 인기 상품의 노출 수가 쌓여 이력 있는 사용자의 추천까지 밀어낸다
+        (decisions.md "노출 벌점 재랭킹").
+        """
         self._catalog = catalog
         self._store = feature_store
         self._generator = generator
         self._ranker = ranker
         self._reranker = reranker
+        self._fallback_reranker = fallback_reranker or reranker
         self._encoder = session_encoder
         self._cold_start = cold_start
         self._candidate_n = candidate_n
@@ -116,7 +124,7 @@ class StagedRecommender:
         if cold or not candidates:
             start = time.perf_counter()
             ranked, reasons = self._fallback(user_id, features)
-            items = _retag(self._reranker.rerank(user_id, ranked, n), reasons)
+            items = _retag(self._fallback_reranker.rerank(user_id, ranked, n), reasons)
             reranking_ms = _ms(start)
         else:
             start = time.perf_counter()
