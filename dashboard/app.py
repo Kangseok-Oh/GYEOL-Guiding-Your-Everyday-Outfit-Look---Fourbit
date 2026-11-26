@@ -10,7 +10,12 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from data import TARGETS, load_result  # streamlit run: 스크립트 dir이 sys.path에 옴
+from data import (  # streamlit run: 스크립트 dir이 sys.path에 옴
+    TARGETS,
+    api_search,
+    load_result,
+    product_image_file,
+)
 
 st.set_page_config(page_title="GYEOL 대시보드", layout="wide")
 st.title("GYEOL 평가 · A/B 테스트 대시보드")
@@ -18,6 +23,7 @@ st.title("GYEOL 평가 · A/B 테스트 대시보드")
 use_sample = st.sidebar.checkbox("샘플 데이터로 미리보기", value=False)
 
 search_result, search_path = load_result("search", use_sample)
+composed_result, composed_path = load_result("composed", use_sample)
 recommend_result, recommend_path = load_result("recommend", use_sample)
 abtest_result, abtest_path = load_result("abtest", use_sample)
 offline_online, _ = load_result("offline_online", use_sample)
@@ -29,6 +35,20 @@ def _missing(path: Path) -> None:
 
 def _target_note(ok: bool) -> str:
     return "목표 달성" if ok else "목표 미달"
+
+
+@st.cache_data(show_spinner=False)
+def _image_paths() -> dict[str, Path | None]:
+    """상품 ID → 이미지 파일. 상품표가 없으면 빈 dict (검색 결과는 이름만 보인다)."""
+    products = Path(__file__).resolve().parents[1] / "data" / "processed" / "products.parquet"
+    try:
+        df = pd.read_parquet(products, columns=["product_id", "image_path"])
+    except (OSError, ValueError):
+        return {}
+    return {
+        pid: product_image_file(str(path))
+        for pid, path in zip(df["product_id"], df["image_path"], strict=True)
+    }
 
 
 # ── 검색 품질 ────────────────────────────────────────────
@@ -70,6 +90,122 @@ else:
                     f"{t} {v:.0f}ms" for t, v in zip(df["쿼리 종류"], df["p95_ms"], strict=True)
                 )
             )
+
+# ── 수정형 검색 (보너스) ─────────────────────────────────
+COMPOSED_METHODS = {
+    "image_only": "사진만",
+    "text_only/text": "문구만",
+    "hybrid/text": "현재 하이브리드",
+    "composed(n=1000,bonus=0.1)/text": "수정형 검색",
+}
+COMPOSED_KINDS = {
+    "all": "전체",
+    "color": "색상",
+    "tone": "색 밝기",
+    "category": "종류",
+    "audience": "대상",
+    "sleeve": "소매",
+    "hood": "후드",
+    "price": "가격",
+    "color_sleeve": "색상+소매",
+}
+
+
+def _composed_label(method: str) -> str | None:
+    if method in COMPOSED_METHODS:
+        return COMPOSED_METHODS[method]
+    if method.startswith("composed(") and method.endswith("/text"):
+        return "수정형 검색"
+    return None
+
+
+st.header("수정형 검색 (사진 + 바꿀 속성)")
+st.caption(
+    "사진과 함께 '빨간색으로', '반팔로', '원피스 말고 치마로'처럼 바꿀 속성을 넣으면 "
+    "사진 상품의 나머지 특징은 유지하고 요청한 속성만 바뀐 상품을 찾습니다."
+)
+if composed_result is None:
+    _missing(composed_path)
+else:
+    rows = pd.DataFrame(composed_result["rows"])
+    rows["방법"] = rows["method"].map(_composed_label)
+    rows = rows.dropna(subset=["방법"])
+    overall = rows[rows["kind"] == "all"].set_index("방법")
+    st.caption(
+        f"{composed_result.get('split', '?')} 질의 {composed_result.get('n_queries', 0):,}개 · "
+        "점수: 같은 디자인 3, 목표 속성 + 나머지 속성 모두 유지 2, 일부 유지 1 · "
+        f"`{composed_path.name}`"
+    )
+    if {"수정형 검색", "현재 하이브리드"} <= set(overall.index):
+        ours, base = overall.loc["수정형 검색"], overall.loc["현재 하이브리드"]
+        cols = st.columns(3)
+        cols[0].metric(
+            "점수 반영 NDCG@10",
+            f"{ours['gndcg_at_10']:.3f}",
+            f"현재 하이브리드 {base['gndcg_at_10']:.3f}",
+            delta_arrow="off",
+        )
+        if "hit_at_10_exact" in overall:
+            cols[1].metric(
+                "상위 10개에 정답(2점 이상)",
+                f"{ours['hit_at_10_exact']:.1%}",
+                f"현재 하이브리드 {base['hit_at_10_exact']:.1%}",
+                delta_arrow="off",
+            )
+        if "recall_at_10_same_design" in overall:
+            cols[2].metric(
+                "같은 디자인 Recall@10",
+                f"{ours['recall_at_10_same_design']:.3f}",
+                f"현재 하이브리드 {base['recall_at_10_same_design']:.3f}",
+                delta_arrow="off",
+            )
+    by_kind = rows[rows["kind"] != "all"].copy()
+    if not by_kind.empty:
+        by_kind["질의 종류"] = by_kind["kind"].map(lambda k: COMPOSED_KINDS.get(k, k))
+        st.plotly_chart(
+            px.bar(
+                by_kind,
+                x="질의 종류",
+                y="gndcg_at_10",
+                color="방법",
+                barmode="group",
+                labels={"gndcg_at_10": "점수 반영 NDCG@10"},
+                color_discrete_map={
+                    "사진만": "#c7cdd6",
+                    "문구만": "#9aa5b4",
+                    "현재 하이브리드": "#5f6b7a",
+                    "수정형 검색": "#e4572e",
+                },
+                category_orders={"방법": ["사진만", "문구만", "현재 하이브리드", "수정형 검색"]},
+            ),
+            use_container_width=True,
+        )
+
+with st.expander("직접 해 보기", expanded=False):
+    left, right = st.columns([1, 2])
+    photo = left.file_uploader("상품 사진", type=["jpg", "jpeg", "png", "webp"])
+    if photo is not None:
+        left.image(photo, width=220)
+    text = right.text_input("바꿀 속성", placeholder="예: 빨간색으로 / 반팔로 / 원피스 말고 치마로")
+    top_k = right.slider("결과 수", 5, 20, 10)
+    if right.button("검색", disabled=photo is None and not text):
+        response, error = api_search(text or None, photo.getvalue() if photo else None, top_k)
+        if error:
+            right.error(error)
+        elif response is not None:
+            right.caption(
+                f"{response.get('search_type')} 검색 · {response.get('latency_ms', 0):.0f}ms"
+            )
+            results = response.get("results", [])
+            grid = st.columns(5)
+            images = _image_paths()
+            for i, item in enumerate(results):
+                cell = grid[i % 5]
+                path = images.get(item["product_id"])
+                if path is not None and path.is_file():
+                    cell.image(str(path), use_container_width=True)
+                cell.caption(f"{item['name']}\n{item['price']:,}원 · {item['score']:.3f}")
+
 
 # ── 추천 성능 ────────────────────────────────────────────
 METRIC_LABELS = {

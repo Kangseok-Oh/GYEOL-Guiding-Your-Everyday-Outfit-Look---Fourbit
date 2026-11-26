@@ -1,7 +1,14 @@
 import json
 from pathlib import Path
 
-from dashboard.data import SAMPLE, eval_dir, load_result, reports_dir
+from dashboard.data import (
+    SAMPLE,
+    api_search,
+    eval_dir,
+    load_result,
+    product_image_file,
+    reports_dir,
+)
 
 
 def test_eval_dir_defaults_to_data_eval() -> None:
@@ -107,3 +114,38 @@ def test_recommend_missing_returns_none_or_sample(tmp_path: Path, monkeypatch) -
     sample, _ = load_result("recommend", use_sample=True)
     assert sample == SAMPLE["recommend"]
     assert {"popular", "two_tower_only", "full_pipeline"} <= set(sample["strategies"])
+
+
+# ── 수정형 검색 ───────────────────────────────────────────
+
+
+def test_composed_prefers_test_then_valid(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GYEOL_EVAL_DIR", str(tmp_path))
+    _write(tmp_path / "composed_eval_valid.json", {"split": "valid", "rows": []})
+    data, _ = load_result("composed")
+    assert data is not None and data["split"] == "valid"
+    _write(tmp_path / "composed_eval_test.json", {"split": "test", "rows": []})
+    data, path = load_result("composed")
+    assert data is not None and data["split"] == "test" and path.name == "composed_eval_test.json"
+
+
+def test_composed_missing_uses_sample(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GYEOL_EVAL_DIR", str(tmp_path))
+    assert load_result("composed")[0] is None
+    sample, _ = load_result("composed", use_sample=True)
+    assert sample == SAMPLE["composed"]
+    assert {"image_only", "hybrid/text"} <= {r["method"] for r in sample["rows"]}
+
+
+def test_product_image_file_handles_windows_paths() -> None:
+    a = product_image_file(".\\images\\010\\0108775015.jpg")
+    b = product_image_file("images/010/0108775015.jpg")
+    assert a == b and a is not None and a.parts[-4:] == ("data", "images", "010", "0108775015.jpg")
+    assert product_image_file("..\\secret.jpg") is None
+    assert product_image_file("C:\\x.jpg") is None
+
+
+def test_api_search_reports_unreachable_api(monkeypatch) -> None:
+    monkeypatch.setenv("GYEOL_API_URL", "http://127.0.0.1:9")
+    response, error = api_search("빨간색으로", None, timeout=1.0)
+    assert response is None and error is not None and "127.0.0.1:9" in error

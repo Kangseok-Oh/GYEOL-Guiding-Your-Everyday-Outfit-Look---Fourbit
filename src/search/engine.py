@@ -8,11 +8,13 @@ import logging
 from typing import Any
 
 import numpy as np
+import pandas as pd
 from PIL import Image
 
 from src.common.config import get_path
 from src.contracts.search import SearchEngine, SearchHit
 from src.search.bm25 import BM25_DIR, Bm25SearchEngine
+from src.search.composed import ComposedSearchEngine, ComposedSearcher, ComposedSettings
 from src.search.embedding import ClipEmbedder, Embedder, l2_normalize
 from src.search.fusion import FusionSearchEngine, FusionSettings
 from src.search.index import VectorIndex
@@ -52,6 +54,8 @@ def load_search_engine(config: dict[str, Any]) -> SearchEngine:
     """paths.index_dir의 인덱스와 search.clip_model로 엔진을 만든다 (서빙에서 호출).
 
     search.fusion.enabled면 같은 디렉터리의 BM25 인덱스와 결합한다 (src/search/fusion.py).
+    search.composed.enabled면 사진 + 속성 변경 문구를 수정형 검색으로 처리한다
+    (src/search/composed.py).
     BM25 인덱스가 없으면(결합 기능 전에 만든 인덱스) 경고 후 CLIP만 쓰고, 있는데 상품 목록이
     벡터 인덱스와 다르면 시작할 때 실패한다.
     """
@@ -68,6 +72,23 @@ def load_search_engine(config: dict[str, Any]) -> SearchEngine:
         index=index,
         hybrid_text_weight=float(config["search"]["hybrid_text_weight"]),
     )
+    engine = _with_fusion(clip, index, index_dir, config)
+    composed = ComposedSettings.from_config(config)
+    if not composed.enabled:
+        return engine
+    from src.serving.catalog import load_catalog  # 카탈로그 로더는 서빙과 같은 것을 쓴다
+
+    products = pd.DataFrame([p.model_dump() for p in load_catalog(config).all()])
+    searcher = ComposedSearcher.from_products(index, products, composed)
+    logger.info(
+        "수정형 검색 사용 (후보 %d개, 유지 보너스 %.2f)", composed.candidates, composed.keep_bonus
+    )
+    return ComposedSearchEngine(engine, lambda image: clip.encode_query(None, image), searcher)
+
+
+def _with_fusion(
+    clip: ClipSearchEngine, index: VectorIndex, index_dir: Any, config: dict[str, Any]
+) -> SearchEngine:
     settings = FusionSettings.from_config(config)
     if not settings.enabled:
         return clip
