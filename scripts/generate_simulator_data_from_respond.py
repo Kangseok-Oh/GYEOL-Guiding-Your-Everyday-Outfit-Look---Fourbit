@@ -911,6 +911,7 @@ def main() -> None:
                 "alpha": simulator.popularity_config["alpha"],
                 "clip": simulator.popularity_config["clip"],
             },
+            "item_appeal": {"sigma": simulator.appeal_sigma},
             "search_session_ratio": simulator.transitions["search_session_ratio"],
             "users_file": str(users_path),
             "events_file": str(events_path),
