@@ -30,11 +30,21 @@ def _top(scores: pd.Series, n: int) -> list[ItemScore]:
     ]
 
 
+def popular_scores(events: pd.DataFrame, as_of: datetime, params: PopularityParams) -> pd.Series:
+    """인기 점수 전체 (product_id → [as_of - popular_window_days, as_of) 가중 합)."""
+    start = as_of - timedelta(days=params.popular_window_days)
+    return _weighted_scores(events, start, as_of, params)
+
+
+def top_items(scores: pd.Series, n: int) -> list[ItemScore]:
+    """점수 상위 n개 (동점은 product_id 순)."""
+    return _top(scores, n)
+
+
 def popular_items(
     events: pd.DataFrame, as_of: datetime, n: int, params: PopularityParams
 ) -> list[ItemScore]:
-    start = as_of - timedelta(days=params.popular_window_days)
-    return _top(_weighted_scores(events, start, as_of, params), n)
+    return top_items(popular_scores(events, as_of, params), n)
 
 
 def trending_items(

@@ -5,8 +5,8 @@
 - 로드 순서는 session_gru → two_tower(deps.session_encoder) → deepfm.
 - 온라인(as_of 없음): 요청마다 CURRENT 내용을 확인해 바뀐 모델과 그 모델에 의존하는 모델을 다시
   로드한다. 다시 로드하다 실패하면 이전 버전을 계속 쓴다.
-- 오프라인(as_of 지정): 시작할 때 한 번만 로드하고, meta.data.valid_end > as_of인 버전은 거부한다
-  (test 기간 데이터로 학습한 모델로 평가하지 않는다).
+- 오프라인(as_of 지정): 시작할 때 한 번만 로드하고, meta.data.train_end > as_of인 버전은 거부한다
+  (as_of 이후 데이터로 학습한 모델로 평가하지 않는다). valid_end(튜닝 구간)는 보지 않는다.
 - 시작할 때 로더가 실패하면 예외를 그대로 낸다. 모델 파일이 깨졌는데 stub으로 조용히 돌지 않게 한다.
 
 정적 프로필(products·users)과 FeatureStore는 ModelDeps로 넘긴다. 오프라인 러너의 as_of 시점 스토어가
@@ -176,9 +176,9 @@ class ModelSet:
             logger.warning("%s v%d가 있지만 로더(%s.load)가 없어 stub을 쓴다",
                            model, current.meta.version, LOADER_MODULES[model])  # fmt: skip
             return None
-        if self._as_of is not None and current.meta.data.valid_end > self._as_of:
+        if self._as_of is not None and current.meta.data.train_end > self._as_of:
             raise ValueError(
-                f"{model} v{current.meta.version}은 {current.meta.data.valid_end}까지의 데이터로 "
+                f"{model} v{current.meta.version}은 {current.meta.data.train_end}까지의 데이터로 "
                 f"학습했다. as_of={self._as_of} 평가에 쓰면 leakage다 (CURRENT를 이전 버전으로)"
             )
         encoder = self._objects.get("session_gru")

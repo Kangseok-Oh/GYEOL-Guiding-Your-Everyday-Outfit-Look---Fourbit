@@ -126,3 +126,88 @@ def test_reranker_new_item_clock_uses_log_end() -> None:
     staged = services.get_recommender("full_pipeline")
     reranker_now = staged._reranker._clock()  # type: ignore[attr-defined]
     assert reranker_now == log_end + timedelta(microseconds=1)
+
+
+def test_trending_every_puts_one_trending_after_every_n_popular() -> None:
+    fallback = ColdStartFallback(
+        popular=_scores("P1", "P2", "P3", "P4"), trending=_scores("P91", "P92", "P93"),
+        min_events=5, limit=10, trending_every=2,
+    )  # fmt: skip
+    assert [(i.product_id, i.reason) for i in fallback.items()] == [
+        ("P1", Reason.POPULAR),
+        ("P2", Reason.POPULAR),
+        ("P91", Reason.TRENDING),
+        ("P3", Reason.POPULAR),
+        ("P4", Reason.POPULAR),
+        ("P92", Reason.TRENDING),
+        ("P93", Reason.TRENDING),
+    ]
+
+
+def _cell_fallback() -> ColdStartFallback:
+    return ColdStartFallback(
+        popular=_scores("P1", "P2"),
+        trending=[],
+        min_events=5,
+        limit=6,
+        cell_popular={("여성", "니트"): ["P11", "P12", "P13"], ("남성", "니트"): ["P21", "P22"]},
+        cell_of={"P19": ("여성", "니트"), "P29": ("남성", "니트"), "P1": ("공용", "모자")},
+    )
+
+
+def test_viewed_cells_come_first_in_proportion_to_view_counts() -> None:
+    views = ["P19", "P29", "P19"]
+    features = OnlineUserFeatures(user_id="U1", recent_views=views, n_events_total=3)
+    items = _cell_fallback().items(features)
+    # 순서 키 (r + 1) / 본 횟수: P11 0.5, P12 1.0, P21 1.0, P13 1.5, P22 2.0
+    # 그 뒤에 전체 인기를 붙이고 6개에서 자른다
+    assert [i.product_id for i in items] == ["P11", "P12", "P21", "P13", "P22", "P1"]
+    assert {i.reason for i in items} == {Reason.POPULAR}
+    assert [i.score for i in items] == sorted((i.score for i in items), reverse=True)
+
+
+def test_users_without_views_get_the_shared_list() -> None:
+    fallback = _cell_fallback()
+    no_views = OnlineUserFeatures(user_id="U1", n_events_total=2)
+    assert fallback.items(no_views) == fallback.items() == fallback.items(None)
+    assert [i.product_id for i in fallback.items()] == ["P1", "P2"]
+
+
+def test_from_events_builds_cell_popularity_from_catalog() -> None:
+    config = get_config()
+    catalog = load_catalog(config)
+    target = catalog.all()[0]
+    cell = (target.category_l1, target.category_l3)
+    same = [p for p in catalog.all() if (p.category_l1, p.category_l3) == cell]
+    other = next(p for p in catalog.all() if p.category_l3 != target.category_l3)
+    rows = [(same[-1].product_id, "purchase"), (other.product_id, "purchase"),
+            (other.product_id, "purchase")]  # fmt: skip
+    events = pd.DataFrame({"product_id": [r[0] for r in rows], "event_type": [r[1] for r in rows],
+                           "timestamp": [NOW - timedelta(days=1)] * len(rows)})  # fmt: skip
+    fallback = ColdStartFallback.from_events(events, NOW, config, catalog.all())
+
+    viewer = OnlineUserFeatures(user_id="U1", recent_views=[target.product_id], n_events_total=1)
+    assert fallback.items(viewer)[0].product_id == same[-1].product_id  # 본 셀 안 인기가 먼저
+    assert fallback.items()[0].product_id == other.product_id  # 전체 인기 1위
+
+
+def test_cold_user_with_views_gets_viewed_cell_popular_first() -> None:
+    config = get_config()
+    catalog = load_catalog(config)
+    target = catalog.all()[0]
+    cell = (target.category_l1, target.category_l3)
+    same = [
+        p
+        for p in catalog.all()
+        if (p.category_l1, p.category_l3) == cell and p.product_id != target.product_id
+    ]
+    hot = catalog.all()[-1].product_id  # 전체 인기 1위 (다른 셀)
+    events = pd.DataFrame({"product_id": [same[0].product_id] * 2 + [hot] * 9,
+                           "event_type": ["purchase"] * 11,
+                           "timestamp": [NOW - timedelta(days=1)] * 11})  # fmt: skip
+    services = build_services(config, clock=lambda: NOW, events=events)
+    services.feature_store.ingest([_view(0, "U3", target.product_id)])
+
+    result = services.recommender.recommend("U3", 10, with_trace=True)
+    assert result.trace is not None
+    assert result.trace.ranked[0].product_id == same[0].product_id
