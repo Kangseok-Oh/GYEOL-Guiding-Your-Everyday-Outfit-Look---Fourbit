@@ -54,6 +54,8 @@ class ABReport:
     n_items: int
     arms: list[ArmResult]
     comparisons: list[ProportionTest] = field(default_factory=list)
+    # comparisons와 같은 순서의 treatment 전략 이름 (전략이 3개 이상이면 어느 쪽 비교인지 구분한다)
+    comparison_arms: list[str] = field(default_factory=list)
     started_at: AwareDatetime | None = None
     ended_at: AwareDatetime | None = None
 
@@ -88,6 +90,7 @@ class ABReport:
             ],
             "comparisons": [
                 {
+                    "treatment": arm,
                     "metric": c.metric,
                     "test": c.test,
                     "control_rate": c.control_rate,
@@ -99,9 +102,16 @@ class ABReport:
                     "ci_high": c.ci_high,
                     "significant": c.significant,
                 }
-                for c in self.comparisons
+                for c, arm in zip(self.comparisons, self._comparison_arm_names(), strict=True)
             ],
         }
+
+    def _comparison_arm_names(self) -> list[str]:
+        if len(self.comparison_arms) == len(self.comparisons):
+            return self.comparison_arms
+        return [self.arms[-1].name] * len(
+            self.comparisons
+        )  # 이름이 없으면(전략 2개) treatment는 하나
 
 
 class ABRunner:
@@ -179,6 +189,7 @@ class ABRunner:
 
         control = results[self._arms[0]]
         comparisons: list[ProportionTest] = []
+        comparison_arms: list[str] = []
         for name in self._arms[1:]:
             t = results[name]
             for metric, succ_c, succ_t in (
@@ -186,6 +197,7 @@ class ABRunner:
                 ("user_cvr", control.buyers, t.buyers),
             ):
                 if control.users and t.users:
+                    comparison_arms.append(name)
                     comparisons.append(
                         compare_proportions(
                             metric,
@@ -202,6 +214,7 @@ class ABRunner:
             n_items=self._n_items,
             arms=[results[name] for name in self._arms],
             comparisons=comparisons,
+            comparison_arms=comparison_arms,
             started_at=started,
             ended_at=ended,
         )
@@ -230,14 +243,17 @@ def format_report(report: ABReport) -> str:
     for label, getter in rows:
         row = f"{label:<12}" + "".join(f"{getattr(a, getter):>13.1%}" for a in report.arms)
         lift = next((c for c in report.comparisons if c.metric == getter), None)
+        if len(report.arms) > 2:
+            lift = None  # treatment가 여럿이면 아래 유의성 줄에 전략별로 쓴다
         row += f"{lift.lift:>+9.0%}" if lift else f"{'-':>10}"
         lines.append(row)
     lines += ["", "통계적 유의성 (사용자 단위, 클릭·구매한 사용자 / 배정된 사용자):"]
-    for c in report.comparisons:
+    for c, arm in zip(report.comparisons, report._comparison_arm_names(), strict=True):
         sig = "유의함" if c.significant else "유의하지 않음"
+        who = f"{arm} vs {report.control.name} " if len(report.arms) > 2 else ""
         lines.append(
-            f"  - {c.metric.upper()}: p-value {c.p_value:.4f} "
+            f"  - {who}{c.metric.upper()}: p-value {c.p_value:.4f} "
             f"({c.test}, {sig}), {c.confidence:.0%} CI "
-            f"[{c.ci_low:+.2%}, {c.ci_high:+.2%}]"
+            f"[{c.ci_low:+.2%}, {c.ci_high:+.2%}], Lift {c.lift:+.1%}"
         )
     return "\n".join(lines)

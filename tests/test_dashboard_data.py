@@ -1,7 +1,14 @@
 import json
 from pathlib import Path
 
-from dashboard.data import SAMPLE, eval_dir, load_result
+from dashboard.data import (
+    SAMPLE,
+    api_search,
+    eval_dir,
+    load_result,
+    product_image_file,
+    reports_dir,
+)
 
 
 def test_eval_dir_defaults_to_data_eval() -> None:
@@ -37,6 +44,108 @@ def test_load_result_reads_valid_json(tmp_path: Path, monkeypatch) -> None:
 
 def test_load_result_broken_json_returns_none(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("GYEOL_EVAL_DIR", str(tmp_path))
-    (tmp_path / "recommend_eval.json").write_text("{broken", encoding="utf-8")
-    data, _ = load_result("recommend")
+    (tmp_path / "search_eval.json").write_text("{broken", encoding="utf-8")
+    data, _ = load_result("search")
     assert data is None
+
+
+# ── 추천 성능: 오프라인 평가 보고서 ─────────────────────────
+
+
+def _report(split: str) -> dict:
+    return {"split": split, "strategies": {"popular": {"hitrate_at_50": 0.1}}}
+
+
+def _dirs(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    ev, rep = tmp_path / "eval", tmp_path / "docs"
+    ev.mkdir()
+    rep.mkdir()
+    monkeypatch.setenv("GYEOL_EVAL_DIR", str(ev))
+    monkeypatch.setenv("GYEOL_REPORTS_DIR", str(rep))
+    return ev, rep
+
+
+def _write(path: Path, data: object) -> None:
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_reports_dir_defaults_to_docs(monkeypatch) -> None:
+    monkeypatch.delenv("GYEOL_REPORTS_DIR", raising=False)
+    assert reports_dir().name == "docs"
+
+
+def test_recommend_reads_offline_report_from_reports_dir(tmp_path: Path, monkeypatch) -> None:
+    _, rep = _dirs(tmp_path, monkeypatch)
+    _write(rep / "offline_evaluation_valid.json", _report("valid"))
+    data, path = load_result("recommend")
+    assert data is not None and data["split"] == "valid"
+    assert path == rep / "offline_evaluation_valid.json"
+
+
+def test_recommend_prefers_test_over_valid(tmp_path: Path, monkeypatch) -> None:
+    ev, rep = _dirs(tmp_path, monkeypatch)
+    _write(ev / "offline_evaluation_valid.json", _report("valid"))
+    _write(rep / "offline_evaluation_test.json", _report("test"))
+    data, _ = load_result("recommend")
+    assert data is not None and data["split"] == "test"
+
+
+def test_recommend_prefers_eval_dir_for_same_split(tmp_path: Path, monkeypatch) -> None:
+    ev, rep = _dirs(tmp_path, monkeypatch)
+    _write(ev / "offline_evaluation_test.json", _report("test") | {"where": "eval"})
+    _write(rep / "offline_evaluation_test.json", _report("test") | {"where": "docs"})
+    data, _ = load_result("recommend")
+    assert data is not None and data["where"] == "eval"
+
+
+def test_recommend_skips_broken_or_wrong_format(tmp_path: Path, monkeypatch) -> None:
+    ev, rep = _dirs(tmp_path, monkeypatch)
+    (ev / "offline_evaluation_test.json").write_text("{broken", encoding="utf-8")
+    _write(rep / "offline_evaluation_test.json", {"hitrate_at_50": 0.1})  # strategies 없음
+    _write(rep / "offline_evaluation_valid.json", _report("valid"))
+    data, _ = load_result("recommend")
+    assert data is not None and data["split"] == "valid"
+
+
+def test_recommend_missing_returns_none_or_sample(tmp_path: Path, monkeypatch) -> None:
+    ev, _ = _dirs(tmp_path, monkeypatch)
+    data, path = load_result("recommend")
+    assert data is None and path == ev / "offline_evaluation_test.json"
+    sample, _ = load_result("recommend", use_sample=True)
+    assert sample == SAMPLE["recommend"]
+    assert {"popular", "two_tower_only", "full_pipeline"} <= set(sample["strategies"])
+
+
+# ── 수정형 검색 ───────────────────────────────────────────
+
+
+def test_composed_prefers_test_then_valid(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GYEOL_EVAL_DIR", str(tmp_path))
+    _write(tmp_path / "composed_eval_valid.json", {"split": "valid", "rows": []})
+    data, _ = load_result("composed")
+    assert data is not None and data["split"] == "valid"
+    _write(tmp_path / "composed_eval_test.json", {"split": "test", "rows": []})
+    data, path = load_result("composed")
+    assert data is not None and data["split"] == "test" and path.name == "composed_eval_test.json"
+
+
+def test_composed_missing_uses_sample(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GYEOL_EVAL_DIR", str(tmp_path))
+    assert load_result("composed")[0] is None
+    sample, _ = load_result("composed", use_sample=True)
+    assert sample == SAMPLE["composed"]
+    assert {"image_only", "hybrid/text"} <= {r["method"] for r in sample["rows"]}
+
+
+def test_product_image_file_handles_windows_paths() -> None:
+    a = product_image_file(".\\images\\010\\0108775015.jpg")
+    b = product_image_file("images/010/0108775015.jpg")
+    assert a == b and a is not None and a.parts[-4:] == ("data", "images", "010", "0108775015.jpg")
+    assert product_image_file("..\\secret.jpg") is None
+    assert product_image_file("C:\\x.jpg") is None
+
+
+def test_api_search_reports_unreachable_api(monkeypatch) -> None:
+    monkeypatch.setenv("GYEOL_API_URL", "http://127.0.0.1:9")
+    response, error = api_search("빨간색으로", None, timeout=1.0)
+    assert response is None and error is not None and "127.0.0.1:9" in error

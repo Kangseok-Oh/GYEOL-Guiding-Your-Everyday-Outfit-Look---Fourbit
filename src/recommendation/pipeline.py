@@ -5,10 +5,10 @@ API 없이 서빙과 같은 Recommender(src/serving/container.py의 build_servic
 
 leakage 방지 (AGENTS.md 8장): 러너는 as_of 이전(timestamp < as_of) 이벤트만으로 FeatureStore와
 인기·트렌딩을 새로 만들고, 시계도 as_of로 고정한다 (신규 상품 판단, 랭킹 context).
-서빙 중인 Redis 상태는 쓰지 않는다. 평가는 as_of를 test 기간 시작 시각(SplitMeta.valid_end)으로
-준다.
+서빙 중인 Redis 상태는 쓰지 않는다. 평가는 as_of를 평가 구간 시작 시각(valid → SplitMeta.train_end,
+test → valid_end)으로 준다.
 모델은 CURRENT 버전을 한 번만 로드하고, as_of 이후 데이터로 학습한 버전
-(meta.data.valid_end > as_of)은 거부한다 (src/serving/models.py).
+(meta.data.train_end > as_of)은 거부한다 (src/serving/models.py).
 
     runner = OfflineRunner.from_events(config, events, as_of)
     results = runner.run(user_ids, n=50, with_trace=True)   # trace.candidates → Recall@300

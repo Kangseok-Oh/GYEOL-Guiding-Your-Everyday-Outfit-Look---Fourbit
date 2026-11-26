@@ -6,6 +6,7 @@ import pytest
 
 from src.common.config import get_config
 from src.search import engine as engine_module
+from src.search.composed import ComposedSearchEngine
 from src.search.engine import ClipSearchEngine
 from src.search.index import build_index
 from src.serving.catalog import Catalog, load_catalog
@@ -49,7 +50,8 @@ def test_index_loads_clip_engine(config: dict[str, Any], catalog: Catalog) -> No
     pids = [p.product_id for p in catalog.all()]
     _save_index(config, pids)
     engine = build_search_engine(config, catalog)
-    assert isinstance(engine, ClipSearchEngine)
+    # search.composed.enabled면 수정형 검색이 CLIP 엔진을 감싼다 (src/search/composed.py)
+    assert isinstance(engine, (ClipSearchEngine, ComposedSearchEngine))
     hits = engine.search("검정 니트", None, 5)
     assert len(hits) == 5 and all(h.product_id in catalog for h in hits)
 

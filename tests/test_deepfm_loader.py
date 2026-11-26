@@ -205,4 +205,4 @@ def test_serving_model_set_consumes_the_real_loader(tmp_path: Path) -> None:
     )
     assert models.ranker.score("U2", ["P2", "P5"], CONTEXT) == expected
     with pytest.raises(ValueError, match="leakage"):
-        ModelSet(models_dir, deps(), fallbacks, as_of=VALID_END - timedelta(seconds=1))
+        ModelSet(models_dir, deps(), fallbacks, as_of=TRAIN_END - timedelta(seconds=1))
