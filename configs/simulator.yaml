@@ -254,7 +254,10 @@ checks:
   sample_rows: 2000                     # 스키마(pydantic) 샘플 검증 행 수
 
 realtime:
-  enabled: false
-  events_per_second: null       # TBD: 부하/실시간 정책 팀 합의 필요
-  # 실시간 respond 호출에는 외부에서 기준 시각(current_time)을 전달하는 설계를 권장.
-  time_source: external         # 실제 시간 진행 방식은 팀 합의 후 확정
+  # 실시간 시뮬레이터 (docker compose의 simulator 서비스, src/serving/sim_driver.py).
+  # 가상 사용자가 GET /api/recommend로 추천을 받고 respond() 결과를 POST /api/events로 보낸다.
+  # decisions.md "실시간 시뮬레이터"
+  enabled: true
+  time_source: simulated        # 시뮬레이션 시계: date.sim_date(또는 실시간 로그 마지막 이벤트 이후)에서 시작
+  time_scale: 60                # 실제 1초에 시뮬레이션 시각이 가는 초 (60 = 1분)
+  requests_per_second: 2.0      # 초당 추천 요청 수 (실제 시간). 방문 하나의 호출 수는 batch.calls_per_session
