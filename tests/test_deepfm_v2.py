@@ -379,7 +379,7 @@ def test_part_d_model_set_loads_v2(tmp_path: Path) -> None:
         "U1", ["P4", "P2"], CONTEXT
     )
     with pytest.raises(ValueError, match="leakage"):
-        ModelSet(models_dir, deps, fallbacks, as_of=VALID_END - timedelta(seconds=1))
+        ModelSet(models_dir, deps, fallbacks, as_of=TRAIN_END - timedelta(seconds=1))
 
 
 def test_id_embeddings_disabled_maps_every_id_to_missing() -> None:
