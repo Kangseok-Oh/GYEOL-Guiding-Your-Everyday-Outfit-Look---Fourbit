@@ -153,6 +153,7 @@ def build_services(
     generator = SwappableGenerator(models)
     candidate_n = int(config["recommendation"]["candidate_n"])
     explorer = MabExplorer.from_config(config, mab_stats)
+    reranker = SimpleReRanker.from_config(config, explorer, event_log.now)
 
     strategies: list[Recommender] = [
         StagedRecommender(
@@ -160,7 +161,8 @@ def build_services(
             feature_store=store,
             generator=generator,
             ranker=SwappableRanker(models),
-            reranker=SimpleReRanker.from_config(config, explorer, event_log.now),
+            reranker=reranker,
+            fallback_reranker=reranker.without_exposure(),
             session_encoder=SwappableSessionEncoder(models),
             cold_start=event_log,
             candidate_n=candidate_n,

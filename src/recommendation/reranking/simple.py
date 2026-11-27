@@ -3,6 +3,8 @@
 - 다양성: 같은 category_l2가 max_same_category_streak개를 넘게 연속으로 나오지 않는다
 - 탐색 슬롯: 마지막 exploration_slots개를 상위 목록 밖 후보에서 MAB가 고른다 (mab.py)
 - 신규 상품: 등록 new_item_days일 이내 상품이 없으면 하나를 끼워 넣는다
+- 노출 벌점: 최근 요청에서 많이 내보낸 상품을 뒤로 민다 (exposure.py, Coverage 확보).
+  아래 규칙은 모두 이 순서를 기준으로 적용한다. 응답 score는 랭킹 점수 그대로다
 - cold start(이력 5개 미만): cold_start.py가 만든 폴백 목록에도 같은 규칙을 적용한다
 """
 
@@ -11,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from src.contracts.recommendation import Reason, RecommendedItem, ScoredItem
+from src.recommendation.reranking.exposure import ExposureCounter, ExposurePenalty
 from src.recommendation.reranking.mab import MabExplorer
 
 
@@ -22,12 +25,14 @@ class SimpleReRanker:
         new_item_days: int,
         explorer: MabExplorer,
         clock: Callable[[], datetime],
+        exposure: ExposurePenalty | None = None,
     ) -> None:
         self._max_streak = max_same_category_streak
         self._n_explore = exploration_slots
         self._new_item_age = timedelta(days=new_item_days)
         self._explorer = explorer
         self._clock = clock
+        self._exposure = exposure or ExposurePenalty(0.0, ExposureCounter(0.0))
 
     @classmethod
     def from_config(
@@ -40,12 +45,29 @@ class SimpleReRanker:
             new_item_days=int(rr["new_item_days"]),
             explorer=explorer,
             clock=clock,
+            exposure=ExposurePenalty.from_config(config),
+        )
+
+    def without_exposure(self) -> "SimpleReRanker":
+        """같은 규칙·MAB에 노출 벌점만 끈 ReRanker (cold start 폴백 목록용)."""
+        return SimpleReRanker(
+            max_same_category_streak=self._max_streak,
+            exploration_slots=self._n_explore,
+            new_item_days=self._new_item_age.days,
+            explorer=self._explorer,
+            clock=self._clock,
         )
 
     def rerank(
         self, user_id: str, scored_items: Sequence[ScoredItem], n: int
     ) -> list[RecommendedItem]:
-        pool = sorted(scored_items, key=lambda s: s.score, reverse=True)
+        by_score = sorted(scored_items, key=lambda s: s.score, reverse=True)
+        pool = [by_score[i] for i in self._exposure.order([s.product_id for s in by_score])]
+        items = self._pick(user_id, pool, n)
+        self._exposure.record(i.product_id for i in items)
+        return items
+
+    def _pick(self, user_id: str, pool: list[ScoredItem], n: int) -> list[RecommendedItem]:
         n_explore = min(self._n_explore, max(n - 1, 0))
         picked = self._diverse_pick(pool, n - n_explore, prefix=[])
         reasons = {s.product_id: Reason.PERSONALIZED for s in picked}
