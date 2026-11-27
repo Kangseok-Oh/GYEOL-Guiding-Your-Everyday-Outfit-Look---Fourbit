@@ -46,13 +46,13 @@ class _ArtifactV2(BaseModel):
 
 
 def artifact_format(version_dir: Path) -> int:
-    """format_version in artifact.json (v1 = attribute-only, v2 = history DeepFM)."""
+    """format_version in artifact.json (1 attribute-only, 2 history, 3 history + item stats)."""
     try:
         data = json.loads((version_dir / ARTIFACT_FILE).read_text(encoding="utf-8"))
         version = data["format_version"]
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise ValueError(f"Cannot read {ARTIFACT_FILE} in {version_dir}: {error}") from error
-    if version not in (1, 2):
+    if version not in (1, 2, 3):
         raise ValueError(f"Unknown DeepFM artifact format {version!r}.")
     return int(version)
 
