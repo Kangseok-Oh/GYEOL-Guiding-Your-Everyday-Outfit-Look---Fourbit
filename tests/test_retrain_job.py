@@ -25,11 +25,14 @@ from src.contracts.model_registry import (
     TrainingData,
 )
 from src.pipeline.retrain.job import (
+    QUALITY_NOTE,
     JobBusyError,
     JobOptions,
+    RequestConflictError,
     RetrainJob,
     fingerprint,
     next_version,
+    publish_dir,
     training_window,
 )
 
@@ -264,8 +267,11 @@ def test_failed_model_is_not_published_others_are(env: dict[str, Any]) -> None:
         env["request"]
     )
     published = {m.model: m.version for m in retry.models if m.status == "published"}
-    assert published == {"deepfm": 6}
-    assert _current(env["models"]) == before
+    assert published == {"deepfm": 6, "two_tower": 7, "session_gru": 3}
+    carried = {m.model for m in retry.models if m.reason == "published in an earlier attempt"}
+    assert carried == {"two_tower", "session_gru"}  # earlier record (version, hashes) kept
+    assert all(m.sha256 for m in retry.models)
+    assert retry.status == "succeeded" and _current(env["models"]) == before
 
 
 def test_validation_failure_publishes_nothing(env: dict[str, Any]) -> None:
@@ -310,3 +316,80 @@ def test_pending_lists_requests_without_results(env: dict[str, Any]) -> None:
     assert job.pending_requests() == [env["request"]]
     job.run_request(env["request"])
     assert job.pending_requests() == []
+
+
+def test_fingerprint_covers_every_column_and_ignores_datetime_unit(env: dict[str, Any]) -> None:
+    window = training_window(env["config"], CUTOFF)
+    base = fingerprint(window)
+    changed = window.copy()
+    changed.loc[3, "product_id"] = "P2"  # same event_id and timestamp, different content
+    assert fingerprint(changed) != base
+    as_us = window.copy()
+    as_us["timestamp"] = as_us["timestamp"].dt.as_unit("us").dt.tz_convert("UTC")
+    assert fingerprint(as_us) == base
+
+
+def test_changed_request_file_is_refused(env: dict[str, Any]) -> None:
+    RetrainJob(env["config"], JobOptions(), run=FakeSteps()).run_request(env["request"])
+    result_path = env["models"] / "_retrain/results" / f"{env['request'].stem}.json"
+    saved = result_path.read_text(encoding="utf-8")
+    edited = RetrainRequest(models=["deepfm"], reason="manual", triggered_at=CUTOFF)
+    env["request"].write_text(edited.model_dump_json(), encoding="utf-8")
+    with pytest.raises(RequestConflictError):
+        RetrainJob(env["config"], JobOptions(), run=FakeSteps()).run_request(env["request"])
+    assert result_path.read_text(encoding="utf-8") == saved
+
+
+def test_retry_refuses_a_changed_training_window(env: dict[str, Any]) -> None:
+    first = RetrainJob(env["config"], JobOptions(), run=FakeSteps(fail=["deepfm"]))
+    assert first.run_request(env["request"]).status == "partial"
+    late = _events(1, CUTOFF - timedelta(minutes=5), 7)  # arrives after the first attempt
+    with Path(env["config"]["paths"]["live_events"]).open("a", encoding="utf-8") as f:
+        row = late.to_dict("records")[0]
+        f.write(json.dumps({**row, "timestamp": row["timestamp"].isoformat(), "position": None}))
+        f.write("\n")
+    retry = RetrainJob(env["config"], JobOptions(retry=True), run=FakeSteps()).run_request(
+        env["request"]
+    )
+    assert "window changed" in str(retry.reason)
+    assert not (env["models"] / "deepfm" / "v6").exists()
+    kept = {m.model: m.version for m in retry.models if m.status == "published"}
+    assert kept == {"two_tower": 7, "session_gru": 3}  # earlier publications still recorded
+
+
+def test_publish_reserves_the_number_atomically_and_writes_meta_last(tmp_path: Path) -> None:
+    source = tmp_path / "staging" / "deepfm" / "v6"
+    source.mkdir(parents=True)
+    (source / "tensors.npz").write_bytes(b"t")
+    (source / META_FILE).write_text("{}", encoding="utf-8")
+    taken = tmp_path / "models" / "deepfm" / "v6"
+    taken.mkdir(parents=True)  # another writer reserved v6 first
+    with pytest.raises(FileExistsError):
+        publish_dir(source, taken)
+    assert (source / META_FILE).exists() and not any(taken.iterdir())
+    target = tmp_path / "models" / "deepfm" / "v7"
+    publish_dir(source, target)
+    assert sorted(p.name for p in target.iterdir()) == [META_FILE, "tensors.npz"]
+    assert not source.exists()
+
+
+def test_result_records_combination_smoke_flag_and_quality_note(env: dict[str, Any]) -> None:
+    class Combo(FakeSteps):
+        def __call__(self, argv: Sequence[str], config_path: Path, log_path: Path) -> None:
+            super().__call__(argv, config_path, log_path)
+            if argv[0] == "src.pipeline.retrain.validate":
+                path = Path(argv[argv.index("--report") + 1])
+                report = json.loads(path.read_text(encoding="utf-8"))
+                report["modelset_versions"] = {"session_gru": 3, "two_tower": 7, "deepfm": 6}
+                path.write_text(json.dumps(report), encoding="utf-8")
+
+    result = RetrainJob(env["config"], JobOptions(epochs={"deepfm": 1}), run=Combo()).run_request(
+        env["request"]
+    )
+    assert result.validated_combination == {"session_gru": 3, "two_tower": 7, "deepfm": 6}
+    assert result.smoke_test and QUALITY_NOTE in result.notes
+    meta = ModelMeta.model_validate_json(
+        (env["models"] / "deepfm" / "v6" / META_FILE).read_text(encoding="utf-8")
+    )
+    retrain = meta.params["retrain"]
+    assert isinstance(retrain, dict) and retrain["smoke_test"] is True

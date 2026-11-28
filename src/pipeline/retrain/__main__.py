@@ -5,7 +5,8 @@
     # smoke tests only: fewer epochs than the CURRENT recipe (recorded in meta.json)
     uv run python -m src.pipeline.retrain --pending --epochs session_gru=1 --epochs deepfm=1
 
-Exit codes: 0 succeeded / skipped, 1 failed or partial, 3 another job holds the lock.
+Exit codes: 0 succeeded / skipped, 1 failed, partial or a changed request file,
+3 another job holds the lock.
 New versions are published under models/<model>/v<N>; CURRENT is never written.
 Results: models/_retrain/results/<request>.json.
 """
@@ -17,7 +18,12 @@ from pathlib import Path
 
 from src.common.config import get_config
 from src.common.log import setup_logging
-from src.pipeline.retrain.job import JobBusyError, JobOptions, RetrainJob
+from src.pipeline.retrain.job import (
+    JobBusyError,
+    JobOptions,
+    RequestConflictError,
+    RetrainJob,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,6 +60,10 @@ def main(argv: list[str] | None = None) -> int:
         except JobBusyError as error:
             logger.error("[CT Job] %s", error)
             return 3
+        except RequestConflictError as error:
+            logger.error("[CT Job] %s", error)
+            code = 1
+            continue
         if result.status in ("failed", "partial"):
             code = 1
     return code

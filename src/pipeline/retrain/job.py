@@ -80,8 +80,25 @@ ModelStatus = Literal["published", "failed", "skipped"]
 JobStatus = Literal["succeeded", "partial", "failed", "skipped"]
 
 
+QUALITY_NOTE = (
+    "Published means the version passed integrity, production-loader (ModelSet) and "
+    "end-to-end serving checks. It is NOT evidence of better recommendation quality: "
+    "meta.metrics come from the training window's own valid slice and are not compared "
+    "with the CURRENT version. Activation is D's decision."
+)
+ACTIVATION_NOTE = (
+    "CURRENT was not changed. If activating, activate the models of validated_combination "
+    "together (that exact set was loaded and served end to end); a partial result was "
+    "validated with the failed models at their CURRENT version."
+)
+
+
 class JobBusyError(RuntimeError):
     """Another retrain job holds the lock."""
+
+
+class RequestConflictError(RuntimeError):
+    """A request file with this name was already handled but its content changed."""
 
 
 @dataclass
@@ -100,6 +117,10 @@ class JobResult:
     request: str
     status: JobStatus
     reason: str | None = None
+    request_sha256: str = ""
+    smoke_test: bool = False  # epochs overridden: never a release candidate
+    validated_combination: dict[str, int | None] = field(default_factory=dict)
+    notes: list[str] = field(default_factory=lambda: [QUALITY_NOTE, ACTIVATION_NOTE])
     cutoff: str | None = None
     data: dict[str, Any] = field(default_factory=dict)
     models: list[ModelOutcome] = field(default_factory=list)
@@ -186,12 +207,13 @@ def training_window(config: dict[str, Any], cutoff: datetime) -> pd.DataFrame:
 
 
 def fingerprint(window: pd.DataFrame) -> str:
-    h = hashlib.sha256()
-    ids = window["event_id"].astype(str).to_numpy()
-    stamps = window["timestamp"].astype("int64").to_numpy()
-    for event_id, stamp in zip(ids, stamps, strict=True):
-        h.update(f"{event_id}|{stamp}\n".encode())
-    return h.hexdigest()
+    """sha256 of every Event column in window order (timestamps as UTC nanoseconds, so the
+    value does not depend on the datetime unit or timezone the log was read with)."""
+    canonical = window[EVENT_COLUMNS].copy()
+    canonical["timestamp"] = canonical["timestamp"].dt.as_unit("ns").astype("int64")
+    canonical["position"] = pd.to_numeric(canonical["position"]).astype("float64")
+    text = canonical.to_csv(index=False, lineterminator="\n", na_rep="", float_format="%.17g")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 # --------------------------------------------------------------------------- the job
@@ -211,18 +233,35 @@ class RetrainJob:
 
     # ---- public entry points
     def run_request(self, request_path: Path) -> JobResult:
-        request = RetrainRequest.model_validate_json(request_path.read_text(encoding="utf-8"))
+        raw = request_path.read_bytes()
+        request = RetrainRequest.model_validate_json(raw)
+        request_sha = hashlib.sha256(raw).hexdigest()
         name = request_path.stem
         result_path = self.models_dir / RESULT_DIR / f"{name}.json"
-        previous = self._previous(result_path)
-        if previous is not None and not (
-            self.options.retry and previous["status"] in ("failed", "partial")
-        ):
-            logger.info("[CT Job] %s: already handled (%s), skipping", name, previous["status"])
-            return JobResult(request=name, status="skipped", reason="duplicate request")
+        # The duplicate check and the result write both happen under the lock, so two jobs
+        # can never both decide that the same request is new.
         with self._lock(name):
+            previous = self._previous(result_path)
+            if previous is not None:
+                if previous.get("request_sha256", request_sha) != request_sha:
+                    raise RequestConflictError(
+                        f"{request_path} differs from the request handled as {name}; "
+                        "write a new request instead of editing an old one"
+                    )
+                if not (self.options.retry and previous["status"] in ("failed", "partial")):
+                    logger.info(
+                        "[CT Job] %s: already handled (%s), skipping", name, previous["status"]
+                    )
+                    return JobResult(
+                        request=name,
+                        status="skipped",
+                        reason="duplicate request",
+                        request_sha256=request_sha,
+                    )
             result = self._handle(name, request, previous)
-        _atomic_write(result_path, result.to_json())
+            result.request_sha256 = request_sha
+            result.smoke_test = bool(self.options.epochs)
+            _atomic_write(result_path, result.to_json())
         logger.info("[CT Job] %s: %s -> %s", name, result.status, result_path)
         return result
 
@@ -269,12 +308,22 @@ class RetrainJob:
             started_at=started.isoformat(),
         )
         done_before = {
-            m["model"] for m in (previous or {}).get("models", []) if m["status"] == "published"
+            m["model"]: m for m in (previous or {}).get("models", []) if m["status"] == "published"
         }
         parents: dict[ModelName, CurrentVersion] = {}
         for model in request.models:
-            if model in done_before:
-                result.models.append(ModelOutcome(model, "skipped", reason="published earlier"))
+            if model in done_before:  # keep the earlier attempt's record (version, hashes)
+                old = done_before[model]
+                result.models.append(
+                    ModelOutcome(
+                        model,
+                        "published",
+                        old.get("parent_version"),
+                        old.get("version"),
+                        "published in an earlier attempt",
+                        dict(old.get("sha256", {})),
+                    )
+                )
                 continue
             current = read_current(self.models_dir, model)
             if current is None:
@@ -294,6 +343,13 @@ class RetrainJob:
                 shutil.rmtree(work)  # leftovers of an earlier failed attempt of this request
             window = training_window(self.config, request.triggered_at)
             result.data = self._describe(window, parents, request)
+            first = (previous or {}).get("data", {}).get("fingerprint_sha256")
+            if first is not None and first != result.data["fingerprint_sha256"]:
+                raise ValueError(
+                    "the training window changed since the first attempt (late events?); "
+                    "--retry would train on different data than the models already "
+                    "published - issue a new request instead"
+                )
             if result.data["new_events_since_parent"] <= 0:
                 raise ValueError(
                     "No events after the CURRENT versions' data; nothing new to learn from."
@@ -515,6 +571,7 @@ class RetrainJob:
             "parent_version": parent.meta.version,
             "epochs": self._epochs(meta.model, parent),
             "epochs_overridden": meta.model in self.options.epochs,
+            "smoke_test": bool(self.options.epochs),
             "source_commit": _git_commit(),
             "config_sha256": hashlib.sha256(
                 json.dumps(self.config, sort_keys=True, default=str).encode()
@@ -552,6 +609,7 @@ class RetrainJob:
         try:
             self._run(argv, config_path, work / "logs" / "validate.log")
             report = json.loads(report_path.read_text("utf-8"))
+            result.validated_combination = dict(report.get("modelset_versions") or {})
         except Exception as error:  # noqa: BLE001
             for outcome in trained.values():
                 outcome.reason = f"validation failed: {error}"
@@ -566,11 +624,8 @@ class RetrainJob:
             source = staging / model / f"v{outcome.version}"
             target = self.models_dir / model / f"v{outcome.version}"
             try:
-                if target.exists():
-                    raise FileExistsError(f"{target} exists; versions are immutable")
                 hashes = {p.name: sha256_file(p) for p in sorted(source.iterdir()) if p.is_file()}
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(source, target)
+                publish_dir(source, target)
                 if {p.name: sha256_file(p) for p in sorted(target.iterdir())} != hashes:
                     raise RuntimeError("checksum changed while publishing")
             except Exception as error:  # noqa: BLE001
@@ -586,6 +641,22 @@ class RetrainJob:
                 outcome.version,
                 target,
             )
+
+
+def publish_dir(source: Path, target: Path) -> None:
+    """Move a validated version into place following the registry contract.
+
+    os.mkdir reserves the number atomically (FileExistsError if any other writer - another
+    job, a manual training run - already took it). Files move in, meta.json last: until it
+    lands the directory is an incomplete version that every reader ignores, and its number
+    is never reused even if the move is interrupted."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    os.mkdir(target)
+    for item in sorted(source.iterdir()):
+        if item.name != META_FILE:
+            os.replace(item, target / item.name)
+    os.replace(source / META_FILE, target / META_FILE)
+    source.rmdir()
 
 
 class _Lock:
