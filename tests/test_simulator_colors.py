@@ -39,6 +39,7 @@ def _simulator(n_users: int = 300, **customer: object) -> SyntheticUserSimulator
     sim_config = get_simulator_config()
     sim_config["scale"]["n_users"] = n_users
     sim_config["customer"].update(customer)
+    sim_config["item_appeal"]["sigma"] = 0.0  # 인기도(popularity_counts={})처럼 상품별 차이를 끈다
     return SyntheticUserSimulator(
         config=get_config(),
         simulator_config=sim_config,

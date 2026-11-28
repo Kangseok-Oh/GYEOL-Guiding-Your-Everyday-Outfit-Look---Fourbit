@@ -8,17 +8,21 @@ SyntheticUserSimulator는 사용자를 users.parquet에서 읽지 않고 시드�
 실험이 쓰는 users.parquet과 같은 사용자인지 여기서 확인하고, 다르면 실험을 시작하기 전에
 멈춘다. 같은 user_id가 다른 페르소나·선호로 조용히 돌아가는 것을 막기 위해서다.
 
-확인은 두 단계다.
+확인은 네 가지다.
 1. users.parquet의 속성(연령대·성별·페르소나·가입일) 비교
 2. 선호(대분류·소분류)는 users.parquet에 없으므로, 배치가 generation_meta.json에 남긴
    preferences_fingerprint와 비교한다. 카탈로그 구성이 배치와 다르면 속성은 같아도 선호만
    달라질 수 있어 1번만으로는 잡히지 않는다.
+3. 상품 인기도 지문(popularity_fingerprint)
+4. 상품 고유 매력도 세기(item_appeal.sigma). 매력도 값은 시드와 sigma로 정해지므로 sigma만
+   비교한다. 메타에 기록이 없으면 매력도가 생기기 전 배치라 0으로 본다.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +62,7 @@ def build_for_abtest(
     meta_path = generation_meta_path(config)
     check_preferences_match(simulator, meta_path)
     check_popularity_match(simulator, meta_path)
+    check_appeal_match(simulator, meta_path)
     return simulator
 
 
@@ -133,6 +138,30 @@ def check_popularity_match(simulator: SyntheticUserSimulator, meta_path: Path) -
             f"({meta_path}의 popularity_fingerprint 불일치). simulator.yaml의 popularity "
             "설정이나 인기도 파일(popularity.path)이 바뀌었는지 확인하고, 바뀌었다면 배치 "
             "데이터를 다시 만드세요."
+        )
+
+
+def batch_appeal_sigma(meta: dict[str, Any]) -> float:
+    """배치가 쓴 item_appeal.sigma. 기록이 없으면 매력도가 생기기 전 배치라 0."""
+    return float((meta.get("item_appeal") or {}).get("sigma", 0.0))
+
+
+def check_appeal_match(simulator: SyntheticUserSimulator, meta_path: Path) -> None:
+    """상품 고유 매력도 세기가 배치 때와 같은지 확인한다. 다르면 예외.
+
+    매력도가 다르면 같은 추천에도 반응이 달라진다 (예: 매력도 없는 11/20 데이터 위에서 새
+    설정으로 A/B를 돌리는 경우). 메타 파일이 없으면 check_preferences_match가 이미 경고했다.
+    """
+    if not meta_path.exists():
+        return
+    with meta_path.open("r", encoding="utf-8") as stream:
+        meta = json.load(stream)
+    expected = batch_appeal_sigma(meta)
+    if not math.isclose(simulator.appeal_sigma, expected, abs_tol=1e-12):
+        raise SimulatorUserMismatchError(
+            f"시뮬레이터의 상품 매력도 세기(item_appeal.sigma={simulator.appeal_sigma})가 배치 "
+            f"데이터를 만들 때({expected})와 다릅니다 ({meta_path}). simulator.yaml의 "
+            "item_appeal을 배치 때 값으로 맞추거나 배치 데이터를 다시 만드세요."
         )
 
 

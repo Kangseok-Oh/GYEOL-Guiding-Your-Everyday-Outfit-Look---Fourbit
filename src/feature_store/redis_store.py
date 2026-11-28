@@ -6,7 +6,7 @@
 """
 
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 
 import redis
 
@@ -14,6 +14,7 @@ from src.contracts.features import FeatureUpdater, OnlineUserFeatures
 from src.contracts.schemas import Event
 
 KEY_PREFIX = "gyeol:features:"
+WRITE_BATCH = 1000  # replace_all이 한 번에 보내는 DEL·SET 수
 
 
 def feature_key(user_id: str) -> str:
@@ -37,6 +38,24 @@ class RedisFeatureStore:
             by_user[event.user_id].append(event)
         for user_id, user_events in by_user.items():
             self._apply(user_id, user_events)
+
+    def replace_all(self, features: Iterable[OnlineUserFeatures]) -> int:
+        """피처 키(gyeol:features:*)를 모두 지우고 features로 다시 쓴다. 다른 키(MAB 통계)는 둔다.
+
+        API 시작 적재(src/serving/warm_start.py)가 요청을 받기 전에 한 번 부른다.
+        """
+        stale = list(self._client.scan_iter(match=f"{KEY_PREFIX}*", count=WRITE_BATCH))
+        for start in range(0, len(stale), WRITE_BATCH):
+            self._client.delete(*stale[start : start + WRITE_BATCH])
+        n = 0
+        pipe = self._client.pipeline(transaction=False)
+        for state in features:
+            pipe.set(feature_key(state.user_id), state.model_dump_json())
+            n += 1
+            if n % WRITE_BATCH == 0:
+                pipe.execute()
+        pipe.execute()
+        return n
 
     def _apply(self, user_id: str, events: list[Event]) -> None:
         key = feature_key(user_id)

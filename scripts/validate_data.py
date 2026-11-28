@@ -30,6 +30,7 @@ import copy
 import io
 import json
 import logging
+import math
 import os
 import sys
 from dataclasses import asdict, dataclass, field
@@ -44,6 +45,7 @@ from pydantic import BaseModel
 from src.common.config import get_config, get_path, get_simulator_config
 from src.contracts.schemas import Event, RankingSample, SplitMeta, TwoTowerSample, User
 from src.simulator.catalog import load_catalog
+from src.simulator.factory import batch_appeal_sigma
 from src.simulator.generator import SyntheticUserSimulator, to_aware_datetime
 
 LOG = logging.getLogger("validate_data")
@@ -904,6 +906,13 @@ def check_meta(
         )
     else:
         report.add(sec, "상품 인기도 지문", None, "예전 배치라 지문 없음")
+    batch_sigma = batch_appeal_sigma(gen_meta)
+    report.add(
+        sec,
+        "상품 매력도 세기 = 배치 때",
+        math.isclose(simulator.appeal_sigma, batch_sigma, abs_tol=1e-12),
+        f"item_appeal.sigma 지금 {simulator.appeal_sigma}, 배치 {batch_sigma} (기록 없으면 0)",
+    )
 
 
 # ------------------------------------------------------------------ main
