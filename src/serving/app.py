@@ -36,6 +36,7 @@ from src.feature_store.event_log import EventLogWriter
 from src.feature_store.factory import build_feature_store, build_mab_stats
 from src.features.updater import HistoryFeatureUpdater
 from src.serving.container import Services, build_services
+from src.serving.warm_start import warm_start
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     setup_logging(settings.log_level)
     app.state.redis = redis.Redis(host=settings.redis_host, port=settings.redis_port)
     config = get_config()
-    feature_store, backend = build_feature_store(
-        settings, HistoryFeatureUpdater.from_config(config)
-    )
+    updater = HistoryFeatureUpdater.from_config(config)
+    feature_store, backend = build_feature_store(settings, updater)
+    warm_start(feature_store, config, updater)  # decisions.md "FeatureStore 시작 적재"
     app.state.feature_store_backend = backend
     app.state.event_log = EventLogWriter(get_path("live_events", config))
     app.state.services = build_services(
