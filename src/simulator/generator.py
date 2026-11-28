@@ -15,6 +15,7 @@ and deterministic Event IDs. Product/User/Event field definitions remain owned b
                  + response_model.popularity_view·s
                  + response_model.user_pref_color_view·[선호 색상]
                  + response_model.user_pref_price_view·[선호 가격대]
+                 + q (상품 고유 매력도, 아래)
                  (position 항은 impression 경로만)
     cart     z = logit(transitions.view_to_cart) + cart_score + pref_l3_score.cart·[선호 소분류]
                  + price.cart
@@ -31,6 +32,11 @@ and deterministic Event IDs. Product/User/Event field definitions remain owned b
 s는 상품 인기도 점수(H&M 실제 거래 수의 로그를 표준화, 평균 0)로, 같은 분류·가격대
 상품 사이에도 팔리는 정도의 차이를 만든다. simulator.yaml popularity 참고.
 시뮬레이터 전용 값이며 모델 피처가 아니다.
+
+q는 상품마다 고정된 매력도로, N(0, item_appeal.sigma)에서 한 번 뽑는다 (시드 고정, product_id 정렬
+순서). 분류·색상·가격·인기도로 설명되지 않는 상품별 클릭 차이(사진·디자인 등)를 만든다. 실제 로그
+(RetailRocket)에는 이런 상품 단위 차이가 크게 있어, 이 항이 없으면 상품의 과거 클릭률 같은 상품 단위
+피처가 배울 것이 없다. 조회(view) 점수에만 더한다. simulator.yaml item_appeal 참고.
 
 사용자 선호 항(response_model.*)은 모든 페르소나에 같고, 페르소나는 behavior의 자기 항만 바꾼다.
 behavior.pref_l3_score는 "사용자 선호 소분류에 유독 강하게 반응하는" 페르소나(brand_loyal 등)를
@@ -231,6 +237,7 @@ class SyntheticUserSimulator:
             self.products, counts, alpha=popularity["alpha"], clip=popularity["clip"]
         )
         # 각 단계 점수의 시작값 (모든 효과가 0일 때의 확률 = transitions 값)
+        self.appeal_sigma = self._parse_item_appeal()
         self.base_logits = {
             "impression_view": self._logit(self.transitions["impression_to_view"]),
             "search_view": self._logit(self.transitions["search_to_view"]),
@@ -254,6 +261,22 @@ class SyntheticUserSimulator:
     def _load_popularity(self, path: Path) -> dict[str, int]:
         """상품별 거래 수 (scripts.build_item_popularity 결과)."""
         return load_popularity(path)
+
+    def _parse_item_appeal(self) -> float:
+        sigma = self._check_score(self._required(["item_appeal", "sigma"]), "item_appeal.sigma")
+        if sigma < 0:
+            raise SimulatorConfigError(f"item_appeal.sigma는 0 이상이어야 합니다: {sigma}")
+        return sigma
+
+    def item_appeal(self) -> dict[str, float]:
+        """상품별 고유 매력도 q ~ N(0, item_appeal.sigma).
+
+        product_id 정렬 순서로 시드 고정 난수를 뽑아, 카탈로그 순서·사용자 수와 관계없이 같은 상품은
+        같은 값을 받는다 (배치와 A/B 시뮬레이터가 같은 값을 쓴다).
+        """
+        ids = sorted(p.product_id for p in self.products)
+        draws = make_rng("item-appeal", self._base_seed).standard_normal(len(ids))
+        return dict(zip(ids, (draws * self.appeal_sigma).tolist(), strict=True))
 
     def _parse_popularity(self) -> dict[str, Any]:
         path = Path(str(self._required(["popularity", "path"])))
@@ -937,6 +960,8 @@ class SyntheticUserSimulator:
         self._item_popularity = np.array(
             [self.popularity[p.product_id] for p in products], dtype=np.float64
         )
+        appeal = self.item_appeal()
+        self._item_appeal = np.array([appeal[p.product_id] for p in products], dtype=np.float64)
         registered = [self._registered_at(p) for p in products]
         self._item_has_registered = np.array([r is not None for r in registered], dtype=bool)
         self._item_registered_us = np.array(
@@ -1006,6 +1031,8 @@ class SyntheticUserSimulator:
             + rm["user_pref_color_view"] * pref_color
             + rm["user_pref_price_view"] * pref_price
         )
+        # 매력도는 다른 항을 모두 더한 뒤에 더한다 (실험 패치와 같은 부동소수 순서 → 같은 데이터)
+        z_view = z_view + self._item_appeal[idx]
         z_cart = (
             self.base_logits["cart"]
             + behavior["cart_score"]

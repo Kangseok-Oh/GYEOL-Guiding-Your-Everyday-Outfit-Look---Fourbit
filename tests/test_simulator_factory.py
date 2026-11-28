@@ -124,6 +124,8 @@ def test_abtest_runner_can_load_it_by_module_path() -> None:
 
 
 def _write_meta(path: Path, **values: object) -> None:
+    # 실제 배치 메타처럼 지금 설정의 매력도 세기를 기록한다 (매력도 검사는 test_simulator_appeal)
+    values.setdefault("item_appeal", {"sigma": get_simulator_config()["item_appeal"]["sigma"]})
     path.write_text(json.dumps(values), encoding="utf-8")
 
 
