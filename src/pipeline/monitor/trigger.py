@@ -1,34 +1,44 @@
 """Continuous Training 모니터·재학습 트리거 (명세 4-6, D).
 
 한 번 확인(check)할 때 하는 일:
-1. 모델마다 CURRENT 버전의 학습 데이터 끝(meta.data.valid_end) 이후 이벤트 수를 센다 (신규 로그).
+1. 모델마다 CURRENT 버전이 학습한 데이터 끝 이후 이벤트 수를 센다 (신규 로그).
+   데이터 끝은 CT 재학습 job이 만든 버전이면 meta.params.retrain.cutoff,
+   아니면 meta.data.valid_end다.
    배치 로그(paths.events)와 API가 받은 실시간 로그(paths.live_events)를 합쳐 센다.
 2. 지표(HitRate@50 등)를 받으면 임계값과 비교해 성능 저하를 알린다.
 3. 신규 로그가 continuous_training.retrain_new_log_threshold 이상이거나 성능 저하면
    RetrainRequest를 models/_retrain/requests/<시각>.json으로 쓴다 (계약 model_registry.py).
-   C의 재학습 job이 이 파일로 실행된다.
+   C의 재학습 job(python -m src.pipeline.retrain --pending)이 이 파일을 처리한다.
 
 - CURRENT가 없는 모델(첫 학습 전)은 건너뛴다. 첫 학습은 CT가 아니라 학습 스크립트로 한다.
-- 같은 모델에 아직 처리되지 않은 요청(현재 버전 생성 이후의 요청)이 있으면 다시 쓰지 않는다.
+- 대기 중인 요청이 있는 모델은 다시 요청하지 않는다. 대기 = 재학습 job의 결과 파일
+  (models/_retrain/results/<요청>.json)이 아직 없거나, 결과에서 발행된 버전이 CURRENT보다 크다
+  (D 활성화 대기). 시각을 비교하지 않으므로 시뮬레이션 시각과 실제 시각이 섞여도 된다.
+- 기준 시각(now)은 로그 시계다: 지금과 이벤트 로그 마지막 이벤트 직후 중 이른 쪽
+  (서빙의 log_clock과 같은 규칙). 이벤트 시각은 시뮬레이션 날짜라, 실제 시각으로 요청하면
+  재학습 구간 끝(cutoff)이 모든 이벤트보다 뒤가 되어 이후 신규 로그를 셀 수 없다.
 - 성능 저하 기준: 지표 < 임계값 (임계값과 같으면 목표 달성으로 본다).
 
+decisions.md "CT 트리거 대기·신규 로그 기준"
 TODO(D): 지표 계산은 A의 src/evaluation/metrics.py가 생기면 metrics 인자로 연결한다
 """
 
+import json
 import logging
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, get_args
 
 import pandas as pd
 
 from src.common.config import get_path
-from src.contracts.model_registry import RETRAIN_REQUEST_DIR, ModelName, RetrainRequest
+from src.contracts.model_registry import RETRAIN_REQUEST_DIR, ModelMeta, ModelName, RetrainRequest
 from src.feature_store.event_log import read_events
-from src.pipeline.monitor.registry import read_current
+from src.pipeline.monitor.registry import CurrentVersion, read_current
+from src.pipeline.retrain.job import RESULT_DIR
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +60,18 @@ class MonitorReport:
 def count_new_logs(timestamps: pd.Series, since: datetime) -> int:
     """since 이후(timestamp >= since) 이벤트 수. 분할 규칙(test: >= valid_end)과 같은 경계."""
     return int((timestamps >= since).sum())
+
+
+def data_end(meta: ModelMeta) -> datetime:
+    """버전이 학습에 쓴 데이터의 끝. 재학습 job 버전은 cutoff, 아니면 valid_end."""
+    retrain = meta.params.get("retrain")
+    cutoff = retrain.get("cutoff") if isinstance(retrain, Mapping) else None
+    if cutoff is None:
+        return meta.data.valid_end
+    end = datetime.fromisoformat(str(cutoff))
+    if end.tzinfo is None:
+        raise ValueError(f"{meta.model} v{meta.version}: params.retrain.cutoff에 시간대가 없다")
+    return end
 
 
 class RetrainTrigger:
@@ -92,14 +114,14 @@ class RetrainTrigger:
             return MonitorReport(checked_at=now, metrics=metrics, degraded=degraded)
 
         timestamps = self._timestamps()
-        counts = {m: count_new_logs(timestamps, c.meta.data.valid_end) for m, c in current.items()}
+        counts = {m: count_new_logs(timestamps, data_end(c.meta)) for m, c in current.items()}
         for model, n in counts.items():
             version = current[model].meta.version
             logger.info("[CT Trigger] %s v%d: 신규 로그 %s건 (임계값: %s건)",
                         model, version, f"{n:,}", f"{self._new_log_threshold:,}")  # fmt: skip
 
         targets = [m for m in current if degraded or counts[m] >= self._new_log_threshold]
-        pending = self._pending_models({m: current[m].meta.created_at for m in targets})
+        pending = self._pending_models({m: current[m] for m in targets})
         if pending:
             logger.info("[CT Trigger] 처리 대기 중인 재학습 요청이 있다: %s", ", ".join(pending))
         targets = [m for m in targets if m not in pending]
@@ -145,15 +167,39 @@ class RetrainTrigger:
     def _request_dir(self) -> Path:
         return self._models_dir / RETRAIN_REQUEST_DIR
 
-    def _pending_models(self, created_at: Mapping[ModelName, datetime]) -> list[ModelName]:
-        """현재 버전이 만들어진 뒤에 쓴 요청이 남아 있는 모델 (재학습 job이 아직 처리 안 함)."""
-        directory = self._request_dir()
-        requests = [
-            RetrainRequest.model_validate_json(p.read_text(encoding="utf-8"))
-            for p in (sorted(directory.glob("*.json")) if directory.exists() else [])
-        ]
-        return [m for m, created in created_at.items()
-                if any(m in r.models and r.triggered_at >= created for r in requests)]  # fmt: skip
+    def _pending_models(self, current: Mapping[ModelName, CurrentVersion]) -> list[ModelName]:
+        """재학습이 진행 중이거나 활성화를 기다리는 모델.
+
+        요청에 결과 파일이 없으면(job이 아직 처리 안 함) 요청한 모델 전부, 결과가 있으면
+        CURRENT보다 큰 버전이 발행된 모델(D 활성화 대기). 실패·건너뜀 결과는 대기가 아니다.
+        """
+        requests_dir, results_dir = self._request_dir(), self._models_dir / RESULT_DIR
+        pending: set[ModelName] = set()
+        for path in sorted(requests_dir.glob("*.json")) if requests_dir.exists() else []:
+            result_path = results_dir / path.name
+            if not result_path.exists():
+                request = RetrainRequest.model_validate_json(path.read_text(encoding="utf-8"))
+                pending.update(m for m in request.models if m in current)
+                continue
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            for outcome in result.get("models", []):
+                model, version = outcome.get("model"), outcome.get("version")
+                if (
+                    outcome.get("status") == "published"
+                    and model in current
+                    and version is not None
+                    and version > current[model].meta.version
+                ):
+                    pending.add(model)  # fmt: skip
+        return [m for m in current if m in pending]
+
+    def log_now(self, wall: datetime) -> datetime:
+        """로그 시계: wall과 이벤트 로그 마지막 이벤트 직후 중 이른 쪽. 로그가 없으면 wall."""
+        timestamps = self._timestamps()
+        if timestamps.empty:
+            return wall
+        log_end: datetime = timestamps.max().to_pydatetime() + timedelta(microseconds=1)
+        return min(wall, log_end)
 
     def _write(self, request: RetrainRequest) -> Path:
         directory = self._request_dir()

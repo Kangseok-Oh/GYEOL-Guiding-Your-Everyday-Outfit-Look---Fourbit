@@ -178,6 +178,26 @@ uv run --env-file .env python -m src.pipeline.monitor --every 600  # 600초마�
 uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.18   # 지표 수동 입력
 ```
 
+- 기준 시각은 이벤트 로그의 마지막 이벤트 직후다 (이벤트가 시뮬레이션 날짜라서). 요청 시각이 곧 재학습 데이터의 끝이 된다.
+- 재학습 job이 처리하지 않은 요청이 있거나, 발행된 새 버전이 아직 활성화되지 않은 모델은 다시 요청하지 않는다.
+
+요청이 생기면 호스트에서 재학습 job(C)을 실행한다. 컨테이너는 `models/`를 읽기 전용으로 마운트하므로 호스트에서 돌린다.
+
+```bash
+uv run --env-file .env python -m src.pipeline.retrain --pending    # 결과: models/_retrain/results/<요청>.json
+```
+
+job은 새 버전(`models/<model>/v<N>`)만 만들고 `CURRENT`는 바꾸지 않는다. 결과 파일의 `status`·`validated_combination`을 확인한 뒤 그 조합을 한꺼번에 활성화한다. API는 다음 요청에서 바뀐 모델을 다시 로드한다.
+
+```bash
+printf 'v7\n' > models/two_tower/CURRENT     # validated_combination의 버전으로 (예: two_tower 7, deepfm 4, session_gru 3)
+printf 'v4\n' > models/deepfm/CURRENT
+printf 'v3\n' > models/session_gru/CURRENT
+```
+
+- 발행은 서빙 검증을 통과했다는 뜻이지 성능이 좋아졌다는 뜻이 아니다. 활성화 전에 오프라인 평가(`python -m src.evaluation.offline --split valid`)로 기존 버전과 비교한다.
+- 되돌리려면 `CURRENT`를 이전 버전으로 다시 쓴다.
+
 ## 저장소 구조
 
 [AGENTS.md](AGENTS.md) 3장 참고.
