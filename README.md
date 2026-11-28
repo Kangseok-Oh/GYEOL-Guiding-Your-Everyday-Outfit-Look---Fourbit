@@ -102,6 +102,23 @@ cp .env.example .env         # 실행 환경 값 (포트, Redis, PYTHONHASHSEED)
 uv run pytest                # 테스트
 ```
 
+### 데이터 · 모델 배치
+
+`data/`와 `models/`는 git에 없으므로 공유받은 파일을 아래 위치에 둔다. 저장소 루트 기준이다.
+
+| 받은 것 | 둘 곳 |
+|---|---|
+| 데이터 `data_v6/`의 products · users · events · item_popularity · generation_meta.json | `data/processed/` |
+| 데이터 `data_v6/`의 train · valid, `ranking_v6/`, `two_tower_data_v6/`의 나머지 파일 전부 | `data/splits/` |
+| C 모델 묶음의 `models/<model>/v<N>/` (two_tower · deepfm · session_gru) | `models/<model>/v<N>/` |
+| C 모델 묶음의 `models/<model>/CURRENT` | `models/<model>/CURRENT` (**버전 디렉터리를 다 복사한 뒤에**) |
+| 검색 인덱스 (`products.faiss`, `product_ids.json`, `vectors.npy`, `bm25/`, `meta.json`) | `models/faiss/` |
+
+- test 분할(`test.parquet`, `two_tower_test.parquet`)은 최종 평가(A) 때만 `data/splits/`에 넣는다. 서빙에는 필요 없다.
+- `CURRENT`가 가리키는 버전에 `meta.json`이 없으면 그 모델은 stub으로 돈다. API 시작 로그의 `추천 모델 버전 (None은 stub): {...}`로 확인한다.
+- 검색 인덱스는 지금 카탈로그(`data/processed/products.parquet`)로 만든 것이어야 한다. 카탈로그에 없는 상품이 들어 있으면 API가 시작에 실패한다. 다시 만들려면 아래 "검색 인덱스와 CLIP 가중치"를 따른다.
+- API는 시작할 때 `data/processed/events.parquet`와 `data/live/events.jsonl`을 재생해 사용자 피처를 FeatureStore(Redis)에 채운다. 이벤트 100만 건이면 약 10초 걸리고, 그동안 `/health`가 응답하지 않는다 (decisions.md "FeatureStore 시작 적재").
+
 ### 로컬 실행
 
 `.env`의 값을 프로세스 시작 전에 적용하려면 `--env-file`을 붙인다. `PYTHONHASHSEED`는 이렇게 해야만 효과가 있다.
@@ -160,6 +177,28 @@ uv run --env-file .env python -m src.pipeline.monitor              # 한 번 확
 uv run --env-file .env python -m src.pipeline.monitor --every 600  # 600초마다 확인
 uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.18   # 지표 수동 입력
 ```
+
+- 기준 시각은 이벤트 로그의 마지막 이벤트 직후다 (이벤트가 시뮬레이션 날짜라서). 요청 시각이 곧 재학습 데이터의 끝이 된다.
+- 재학습 job이 처리하지 않은 요청이 있거나, 발행된 새 버전이 아직 활성화되지 않은 모델은 다시 요청하지 않는다.
+
+요청이 생기면 호스트에서 재학습 job(C)을 실행한다. 컨테이너는 `models/`를 읽기 전용으로 마운트하므로 호스트에서 돌린다.
+
+```bash
+uv run --env-file .env python -m src.pipeline.retrain --pending    # 결과: models/_retrain/results/<요청>.json
+```
+
+job은 새 버전(`models/<model>/v<N>`)만 만들고 `CURRENT`는 바꾸지 않는다. 결과 파일의 `status`·`validated_combination`을 확인한 뒤 그 조합을 한꺼번에 활성화한다. API는 다음 요청에서 바뀐 모델을 다시 로드한다.
+
+```bash
+printf 'v7\n' > models/two_tower/CURRENT     # validated_combination의 버전으로 (예: two_tower 7, deepfm 4, session_gru 3)
+printf 'v4\n' > models/deepfm/CURRENT
+printf 'v3\n' > models/session_gru/CURRENT
+```
+
+- 발행은 서빙 검증을 통과했다는 뜻이지 성능이 좋아졌다는 뜻이 아니다. 재학습 버전은 기존 VALID·TEST 기간까지 학습하므로 그 구간으로는 비교할 수 없다. 재학습 구간 끝(cutoff) 이후에 쌓인 이벤트로 기존 버전과 같이 평가해 비교한다.
+- **A의 최종 TEST 평가가 끝나기 전에는 재학습 버전을 활성화하지 않는다.** TEST 기간 이벤트로 학습한 버전이다.
+- 쓰지 않기로 한 버전은 `models/<model>/v<N>` 디렉터리를 지우거나 `models/` 밖으로 옮긴다. 그래야 모니터가 활성화 대기를 풀고 다음 확인에서 다시 요청한다.
+- 되돌리려면 `CURRENT`를 이전 버전으로 다시 쓴다.
 
 ## 저장소 구조
 

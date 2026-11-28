@@ -35,7 +35,7 @@ def main(argv: list[str] | None = None) -> int:
     trigger = RetrainTrigger.from_config(get_config())
     metrics = parse_metrics(args.metric)
     while True:
-        trigger.check(datetime.now(KST), metrics)
+        trigger.check(trigger.log_now(datetime.now(KST)), metrics)  # 로그 시계 (trigger.py)
         if args.every is None:
             return 0
         time.sleep(args.every)

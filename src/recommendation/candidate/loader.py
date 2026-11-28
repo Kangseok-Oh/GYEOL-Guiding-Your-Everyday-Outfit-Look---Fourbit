@@ -2,7 +2,8 @@
 
 Dispatches on artifact.json ``format_version``:
   1  fixed ID-only baseline (unchanged behaviour; torch imported only on this path)
-  2  feature Two-Tower + FAISS (artifacts_v2; numpy + faiss, never torch)
+  2  feature Two-Tower + FAISS (artifacts_v2; numpy + faiss, never torch), optionally
+     wrapped with the session GRU fusion (session_fusion.py, deps.session_encoder)
 Every failure is raised as ValueError so ModelSet keeps the previous version on reload.
 """
 
@@ -26,8 +27,10 @@ def load(version_dir: Path, meta: ModelMeta, deps: ModelDeps) -> CandidateGenera
         version = data.get("format_version") if isinstance(data, dict) else None
         if version == 2:
             from src.recommendation.candidate.artifacts_v2 import load_v2
+            from src.recommendation.candidate.session_fusion import with_session_fusion
 
-            return load_v2(version_dir, meta, deps)
+            # two_tower.session_fusion (absent or weight 0 = the plain generator, unchanged)
+            return with_session_fusion(load_v2(version_dir, meta, deps), deps)
         return _load_v1(version_dir, meta, deps)
     except _ERRORS as error:
         raise ValueError(f"Invalid Two-Tower artifacts in {version_dir}: {error}") from error
