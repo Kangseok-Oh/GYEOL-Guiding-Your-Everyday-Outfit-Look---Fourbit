@@ -1,12 +1,13 @@
 """FeatureStore 선택 (실행 환경 설정 feature_store_backend)."""
 
 import logging
-from typing import Literal
+from collections.abc import Iterable
+from typing import Literal, Protocol
 
 import redis
 
 from src.common.settings import Settings
-from src.contracts.features import FeatureStore, FeatureUpdater
+from src.contracts.features import FeatureStore, FeatureUpdater, OnlineUserFeatures
 from src.feature_store.mab_stats import RedisArmStatsStore
 from src.feature_store.memory import InMemoryFeatureStore
 from src.feature_store.redis_store import RedisFeatureStore
@@ -17,9 +18,17 @@ logger = logging.getLogger(__name__)
 Backend = Literal["redis", "memory"]
 
 
+class ReplaceableFeatureStore(FeatureStore, Protocol):
+    """API가 쓰는 FeatureStore. 계약(get·ingest)에 시작 적재용 전체 교체를 더한다."""
+
+    def replace_all(self, features: Iterable[OnlineUserFeatures]) -> int:
+        """저장된 피처를 모두 지우고 features로 바꾼다. 쓴 사용자 수를 돌려준다."""
+        ...
+
+
 def build_feature_store(
     settings: Settings, updater: FeatureUpdater
-) -> tuple[FeatureStore, Backend]:
+) -> tuple[ReplaceableFeatureStore, Backend]:
     """설정에 맞는 FeatureStore와 실제로 고른 백엔드 이름을 돌려준다.
 
     redis: 연결이 안 되면 예외 (Docker 실행 시) / auto: 연결이 안 되면 memory로 대체하고 경고
