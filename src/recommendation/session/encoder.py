@@ -6,12 +6,18 @@ max_len known clicks are used.
 
 - encode(clicks) -> float32 [hidden_dim]: final GRU state; zeros for an empty session.
 - interest(clicks) -> "category_l1 / category_l3" of the most likely NEXT view cell, or
-  None for an empty session. It is a short-term interest estimate for the API's
-  session_interest; it is not used for ranking (long/short-term combination is an
-  open decision, docs/decisions.md).
+  None for an empty session (the API's session_interest).
+- next_cell_probabilities(clicks) -> softmax over the target cells; the Two-Tower
+  session fusion (candidate/session_fusion.py) uses it as the short-term interest.
 CPU inference under torch.inference_mode(); deterministic for a fixed artifact.
+
+One request calls the GRU through both the fusion (next_cell_probabilities) and the API
+(interest) with the same session. A small LRU cache keyed by the encoded input rows
+(the last max_len known clicks) makes that one forward pass per session state.
 """
 
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 
 import numpy as np
@@ -21,6 +27,8 @@ from numpy.typing import NDArray
 from src.contracts.schemas import Product
 from src.recommendation.session.features import ClickEncoder, SessionVocab
 from src.recommendation.session.model import GRUOutput, SessionGRU
+
+CACHE_SIZE = 256
 
 
 class GRUSessionEncoder:
@@ -35,15 +43,32 @@ class GRUSessionEncoder:
         self._model = model.eval()
         self._clicks = ClickEncoder(vocab, products)
         self._max_len = max_len
+        self._cache: OrderedDict[bytes, GRUOutput] = OrderedDict()
+        self._lock = threading.Lock()
+        self.forward_calls = 0  # GRU forward passes actually run (cache misses)
+
+    @property
+    def vocab(self) -> SessionVocab:
+        return self._vocab
 
     def _run(self, clicks: Sequence[str]) -> GRUOutput | None:
         rows = self._clicks.encode(clicks, self._max_len)
         if len(rows) == 0:
             return None
+        key = rows.tobytes()
+        with self._lock:
+            if (hit := self._cache.get(key)) is not None:
+                self._cache.move_to_end(key)
+                return hit
         with torch.inference_mode():
             out: GRUOutput = self._model(
                 torch.from_numpy(rows).unsqueeze(0), torch.tensor([len(rows)], dtype=torch.long)
             )
+        with self._lock:
+            self.forward_calls += 1
+            self._cache[key] = out
+            if len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
         return out
 
     def encode(self, clicks: Sequence[str]) -> NDArray[np.float32]:
