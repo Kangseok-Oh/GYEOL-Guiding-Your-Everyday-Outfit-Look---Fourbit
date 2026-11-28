@@ -139,7 +139,24 @@ def test_published_version_waits_for_activation(tmp_path: Path) -> None:
     assert report.request_path is not None
     _result(tmp_path, report.request_path,
             [{"model": "two_tower", "status": "published", "version": 2}])  # fmt: skip
+    _publish(tmp_path / "models", "two_tower", 2)
+    (tmp_path / "models" / "two_tower" / CURRENT_FILE).write_text("v1\n", encoding="utf-8")
     assert trigger.check(NOW + timedelta(minutes=10)).request is None  # v2 활성화 대기
+
+
+def test_rejected_version_releases_pending(tmp_path: Path) -> None:
+    _publish(tmp_path / "models", "two_tower", 1)
+    trigger = _trigger(tmp_path, n_after=12)
+    report = trigger.check(NOW)
+    assert report.request_path is not None
+    _result(tmp_path, report.request_path,
+            [{"model": "two_tower", "status": "published", "version": 2}])  # fmt: skip
+    v2 = version_dir(tmp_path / "models", "two_tower", 2)
+    v2.mkdir(parents=True)
+    (v2 / META_FILE).write_text("{}", encoding="utf-8")
+    assert trigger.check(NOW + timedelta(minutes=10)).request is None  # 활성화 대기
+    v2.rename(tmp_path / "rejected_v2")  # D가 쓰지 않기로 함
+    assert trigger.check(NOW + timedelta(minutes=20)).request is not None
 
 
 def test_failed_or_activated_result_is_not_pending(tmp_path: Path) -> None:

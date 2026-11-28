@@ -12,8 +12,9 @@
 
 - CURRENT가 없는 모델(첫 학습 전)은 건너뛴다. 첫 학습은 CT가 아니라 학습 스크립트로 한다.
 - 대기 중인 요청이 있는 모델은 다시 요청하지 않는다. 대기 = 재학습 job의 결과 파일
-  (models/_retrain/results/<요청>.json)이 아직 없거나, 결과에서 발행된 버전이 CURRENT보다 크다
-  (D 활성화 대기). 시각을 비교하지 않으므로 시뮬레이션 시각과 실제 시각이 섞여도 된다.
+  (models/_retrain/results/<요청>.json)이 아직 없거나, 결과에서 발행된 버전이 CURRENT보다 크고
+  그 버전 디렉터리가 남아 있다 (D 활성화 대기). 쓰지 않기로 한 버전은 디렉터리를 지우거나 옮기면
+  대기가 풀린다. 시각을 비교하지 않으므로 시뮬레이션 시각과 실제 시각이 섞여도 된다.
 - 기준 시각(now)은 로그 시계다: 지금과 이벤트 로그 마지막 이벤트 직후 중 이른 쪽
   (서빙의 log_clock과 같은 규칙). 이벤트 시각은 시뮬레이션 날짜라, 실제 시각으로 요청하면
   재학습 구간 끝(cutoff)이 모든 이벤트보다 뒤가 되어 이후 신규 로그를 셀 수 없다.
@@ -35,7 +36,14 @@ from typing import Any, get_args
 import pandas as pd
 
 from src.common.config import get_path
-from src.contracts.model_registry import RETRAIN_REQUEST_DIR, ModelMeta, ModelName, RetrainRequest
+from src.contracts.model_registry import (
+    META_FILE,
+    RETRAIN_REQUEST_DIR,
+    ModelMeta,
+    ModelName,
+    RetrainRequest,
+    version_dir,
+)
 from src.feature_store.event_log import read_events
 from src.pipeline.monitor.registry import CurrentVersion, read_current
 from src.pipeline.retrain.job import RESULT_DIR
@@ -171,7 +179,9 @@ class RetrainTrigger:
         """재학습이 진행 중이거나 활성화를 기다리는 모델.
 
         요청에 결과 파일이 없으면(job이 아직 처리 안 함) 요청한 모델 전부, 결과가 있으면
-        CURRENT보다 큰 버전이 발행된 모델(D 활성화 대기). 실패·건너뜀 결과는 대기가 아니다.
+        CURRENT보다 큰 버전이 발행되어 아직 남아 있는 모델(D 활성화 대기). 실패·건너뜀 결과는
+        대기가 아니다. 발행된 버전을 쓰지 않기로 하면 그 버전 디렉터리를 지우거나 옮긴다(거부).
+        그러면 대기가 풀려 다음 확인에서 다시 요청할 수 있다.
         """
         requests_dir, results_dir = self._request_dir(), self._models_dir / RESULT_DIR
         pending: set[ModelName] = set()
@@ -189,6 +199,7 @@ class RetrainTrigger:
                     and model in current
                     and version is not None
                     and version > current[model].meta.version
+                    and (version_dir(self._models_dir, model, version) / META_FILE).exists()
                 ):
                     pending.add(model)  # fmt: skip
         return [m for m in current if m in pending]
