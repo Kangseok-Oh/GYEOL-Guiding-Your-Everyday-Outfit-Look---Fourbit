@@ -119,6 +119,10 @@ two_tower:                     # (팀) Part C Stage 1 후보 생성. decisions.m
     hnsw_ef_construction: 200
     hnsw_ef_search: 512
     search_k: 600              # FAISS 조회 수 (>= recommendation.candidate_n). 유효 후보가 모자라면 정확 검색으로 보충
+  session_fusion:              # (팀) 장기(User Tower)·단기(세션 GRU) 결합. decisions.md "세션 결합 활성화 (w=0.2)". 섹션이 없거나 weight 0이면 결합 끔
+    weight: 0.2                # 셀 분포 로그 선형 결합 가중치 w (0 = 장기만). 보수적 초기값, 전역 최적이라는 근거 아님
+    top_cells: 3               # GRU 다음 셀 확률 상위 몇 개 셀의 상품을 FAISS 후보에 더할지
+    per_cell: 100              # 그 셀마다 더하는 상품 수 (User Tower 점수 상위)
 
 deepfm:                        # (팀) Part C Stage 2 랭킹. decisions.md "DeepFM v2 랭킹". CTR 타깃 = RankingSample.clicked
   embedding_dim: 16            # (팀) 필드 임베딩 차원 (FM·DNN 공유)
