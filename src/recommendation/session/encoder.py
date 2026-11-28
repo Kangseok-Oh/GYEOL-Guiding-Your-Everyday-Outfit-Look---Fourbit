@@ -6,12 +6,23 @@ max_len known clicks are used.
 
 - encode(clicks) -> float32 [hidden_dim]: final GRU state; zeros for an empty session.
 - interest(clicks) -> "category_l1 / category_l3" of the most likely NEXT view cell, or
-  None for an empty session. It is a short-term interest estimate for the API's
-  session_interest; it is not used for ranking (long/short-term combination is an
-  open decision, docs/decisions.md).
+  None for an empty session (the API's session_interest).
+- next_cell_probabilities(clicks) / next_cell_log_probabilities(clicks) -> softmax /
+  log-softmax over the target cells; the Two-Tower session fusion
+  (candidate/session_fusion.py) uses the log form as the short-term interest.
 CPU inference under torch.inference_mode(); deterministic for a fixed artifact.
+
+One request calls the GRU through both the fusion and the API (interest) with the same
+session. A small LRU cache makes that one forward pass per session state. The key is the
+encoded model input itself (attribute rows of the last max_len known clicks), and the
+model is a pure function of it (eval mode, no user/session input), so an entry can never
+answer for a different input. The cache belongs to this instance: loading another GRU
+version builds a new encoder (and ModelSet reloads two_tower with it), so no prediction
+survives a model change.
 """
 
+import threading
+from collections import OrderedDict
 from collections.abc import Sequence
 
 import numpy as np
@@ -21,6 +32,8 @@ from numpy.typing import NDArray
 from src.contracts.schemas import Product
 from src.recommendation.session.features import ClickEncoder, SessionVocab
 from src.recommendation.session.model import GRUOutput, SessionGRU
+
+CACHE_SIZE = 256
 
 
 class GRUSessionEncoder:
@@ -35,15 +48,32 @@ class GRUSessionEncoder:
         self._model = model.eval()
         self._clicks = ClickEncoder(vocab, products)
         self._max_len = max_len
+        self._cache: OrderedDict[bytes, GRUOutput] = OrderedDict()
+        self._lock = threading.Lock()
+        self.forward_calls = 0  # GRU forward passes actually run (cache misses)
+
+    @property
+    def vocab(self) -> SessionVocab:
+        return self._vocab
 
     def _run(self, clicks: Sequence[str]) -> GRUOutput | None:
         rows = self._clicks.encode(clicks, self._max_len)
         if len(rows) == 0:
             return None
+        key = rows.tobytes()
+        with self._lock:
+            if (hit := self._cache.get(key)) is not None:
+                self._cache.move_to_end(key)
+                return hit
         with torch.inference_mode():
             out: GRUOutput = self._model(
                 torch.from_numpy(rows).unsqueeze(0), torch.tensor([len(rows)], dtype=torch.long)
             )
+        with self._lock:
+            self.forward_calls += 1
+            self._cache[key] = out
+            if len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
         return out
 
     def encode(self, clicks: Sequence[str]) -> NDArray[np.float32]:
@@ -58,6 +88,13 @@ class GRUSessionEncoder:
         if out is None:
             return None
         return torch.softmax(out.logits[0].double(), dim=-1).numpy()
+
+    def next_cell_log_probabilities(self, clicks: Sequence[str]) -> NDArray[np.float64] | None:
+        """log-softmax over target cells (exact, no underflow); None for empty sessions."""
+        out = self._run(clicks)
+        if out is None:
+            return None
+        return torch.log_softmax(out.logits[0].double(), dim=-1).numpy()
 
     def interest(self, clicks: Sequence[str]) -> str | None:
         out = self._run(clicks)
