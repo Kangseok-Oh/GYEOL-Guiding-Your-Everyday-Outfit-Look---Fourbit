@@ -1,6 +1,6 @@
 # 전체 시스템: docker compose up
 # 실행 환경 값은 .env에서 읽는다 (없으면 기본값). cp .env.example .env
-# 시뮬레이터 서비스는 src/simulator/ 실시간 모드가 준비되면 추가한다.
+# simulator: 가상 사용자가 API를 계속 호출하는 실시간 시뮬레이터 (configs/simulator.yaml realtime)
 
 x-app: &app
   build:
@@ -72,3 +72,22 @@ services:
       api:
         condition: service_healthy
     mem_limit: 2g
+
+  simulator:
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: api
+    # API 이미지를 그대로 쓰고 실행 명령만 바꾼다.
+    # realtime.enabled가 false이거나 배치 데이터(data/processed)가 없으면 실행하지 않고 대기한다
+    command: ["python", "-m", "src.serving.sim_driver"]
+    environment:
+      API_URL: http://api:8000
+    healthcheck:
+      disable: true   # API 이미지의 HEALTHCHECK(8000 포트)는 이 컨테이너에 맞지 않는다
+    depends_on:
+      api:
+        condition: service_healthy
+    mem_limit: 2g
+    restart: on-failure
