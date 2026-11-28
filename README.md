@@ -102,6 +102,23 @@ cp .env.example .env         # 실행 환경 값 (포트, Redis, PYTHONHASHSEED)
 uv run pytest                # 테스트
 ```
 
+### 데이터 · 모델 배치
+
+`data/`와 `models/`는 git에 없으므로 공유받은 파일을 아래 위치에 둔다. 저장소 루트 기준이다.
+
+| 받은 것 | 둘 곳 |
+|---|---|
+| 데이터 `data_v6/`의 products · users · events · item_popularity · generation_meta.json | `data/processed/` |
+| 데이터 `data_v6/`의 train · valid, `ranking_v6/`, `two_tower_data_v6/`의 나머지 파일 전부 | `data/splits/` |
+| C 모델 묶음의 `models/<model>/v<N>/` (two_tower · deepfm · session_gru) | `models/<model>/v<N>/` |
+| C 모델 묶음의 `models/<model>/CURRENT` | `models/<model>/CURRENT` (**버전 디렉터리를 다 복사한 뒤에**) |
+| 검색 인덱스 (`products.faiss`, `product_ids.json`, `vectors.npy`, `bm25/`, `meta.json`) | `models/faiss/` |
+
+- test 분할(`test.parquet`, `two_tower_test.parquet`)은 최종 평가(A) 때만 `data/splits/`에 넣는다. 서빙에는 필요 없다.
+- `CURRENT`가 가리키는 버전에 `meta.json`이 없으면 그 모델은 stub으로 돈다. API 시작 로그의 `추천 모델 버전 (None은 stub): {...}`로 확인한다.
+- 검색 인덱스는 지금 카탈로그(`data/processed/products.parquet`)로 만든 것이어야 한다. 카탈로그에 없는 상품이 들어 있으면 API가 시작에 실패한다. 다시 만들려면 아래 "검색 인덱스와 CLIP 가중치"를 따른다.
+- API는 시작할 때 `data/processed/events.parquet`와 `data/live/events.jsonl`을 재생해 사용자 피처를 FeatureStore(Redis)에 채운다. 이벤트 100만 건이면 약 10초 걸리고, 그동안 `/health`가 응답하지 않는다 (decisions.md "FeatureStore 시작 적재").
+
 ### 로컬 실행
 
 `.env`의 값을 프로세스 시작 전에 적용하려면 `--env-file`을 붙인다. `PYTHONHASHSEED`는 이렇게 해야만 효과가 있다.

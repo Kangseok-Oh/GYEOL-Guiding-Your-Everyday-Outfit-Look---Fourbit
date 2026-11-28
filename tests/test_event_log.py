@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from src.common.config import PROJECT_ROOT, get_config, get_path
 from src.common.settings import get_settings
 from src.contracts.schemas import Event, EventType
+from src.feature_store import event_log
 from src.feature_store.event_log import (
     EVENT_COLUMNS,
     EventLogWriter,
@@ -78,15 +79,13 @@ def test_reader_skips_broken_last_line(tmp_path: Path) -> None:
     assert read_live_events(writer.path)["event_id"].tolist() == ["E1"]
 
 
-def test_writer_fails_when_directory_is_not_writable(tmp_path: Path) -> None:
-    locked = tmp_path / "locked"
-    locked.mkdir()
-    locked.chmod(0o500)
-    try:
-        with pytest.raises(PermissionError, match="쓸 수 없다"):
-            EventLogWriter(locked / "events.jsonl")
-    finally:
-        locked.chmod(0o700)
+def test_writer_fails_when_directory_is_not_writable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # chmod로 쓰기를 막는 방식은 Windows와 root 계정에서 막히지 않아, 권한 확인 결과를 바꿔 검사한다
+    monkeypatch.setattr(event_log.os, "access", lambda path, mode: False)
+    with pytest.raises(PermissionError, match="쓸 수 없다"):
+        EventLogWriter(tmp_path / "locked" / "events.jsonl")
 
 
 def test_read_events_concatenates_batch_then_live(tmp_path: Path) -> None:
