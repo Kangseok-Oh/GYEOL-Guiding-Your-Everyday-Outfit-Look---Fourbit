@@ -65,15 +65,23 @@ class FaissCandidateGenerator:
         profile = self.table.vocab.encode_profile(self.users.get(user_id))
         return self.tower.faiss_query(fields, z, profile)
 
-    def generate(self, user_id: str, n: int, session: SessionState) -> list[Candidate]:
-        query = self.query(user_id)
-        if query is None or n <= 0:
-            return []
+    def pool(
+        self, query: NDArray[np.float32], n: int
+    ) -> tuple[NDArray[np.int64], NDArray[np.float64]]:
+        """FAISS top max(search_k, n) rows (exact fallback when too few) and their exact
+        float64 inner products. Shared by generate() and the session fusion wrapper."""
         rows, _ = faiss_v2.search(self.index, query, max(self.search_k, n))
         if len(rows) < min(n, len(self.table)):
             self.exact_fallbacks += 1
             rows = np.arange(len(self.table), dtype=np.int64)
         scores = self.item_vectors[rows].astype(np.float64) @ query[0].astype(np.float64)
+        return rows, scores
+
+    def generate(self, user_id: str, n: int, session: SessionState) -> list[Candidate]:
+        query = self.query(user_id)
+        if query is None or n <= 0:
+            return []
+        rows, scores = self.pool(query, n)
         # Table rows are in product_id order, so row index breaks ties by product_id.
         order = np.lexsort((rows, -scores))[:n]
         return [
