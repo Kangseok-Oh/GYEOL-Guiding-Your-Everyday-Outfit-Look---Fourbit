@@ -270,3 +270,82 @@ def test_loader_wraps_only_when_configured(parts: Parts, tmp_path: Path) -> None
     assert isinstance(fused, SessionFusedGenerator)
     assert fused.generate("U1", 10, SessionState()) == plain.generate("U1", 10, SessionState())
     assert fused.data_cutoff == plain.data_cutoff  # base attributes stay reachable
+
+
+class ExactCells(FixedCells):
+    """Probabilities with exact zeros (no floor) or NaN, to exercise the numerics."""
+
+    def __init__(self, vocab: SessionVocab, probs: NDArray[np.float64]) -> None:
+        super().__init__(vocab, {})
+        self.array = probs
+
+    def next_cell_probabilities(self, clicks: Sequence[str]) -> NDArray[np.float64] | None:
+        return self.array
+
+
+def test_zero_tiny_and_nan_probabilities_stay_finite_or_fall_back(parts: Parts) -> None:
+    v = parts.session_vocab
+    zero = np.zeros(v.n_targets)
+    zero[v.state.targets.index(TARGET)] = 1.0  # every other cell exactly 0
+    fused = SessionFusedGenerator(parts.base, ExactCells(v, zero), PRODUCTS, ON)
+    out = fused.generate("U1", 30, SESSION)
+    assert out and all(np.isfinite(c.score) for c in out)
+    assert cell_key(BY_ID[out[0].product_id]) == TARGET
+    assert out == fused.generate("U1", 30, SESSION)
+    tiny = np.full(v.n_targets, 1e-300)
+    tiny[v.state.targets.index(TARGET)] = 1.0
+    out = SessionFusedGenerator(parts.base, ExactCells(v, tiny), PRODUCTS, ON).generate(
+        "U1", 30, SESSION
+    )
+    assert all(np.isfinite(c.score) for c in out)
+    nan = np.full(v.n_targets, np.nan)
+    fallback = SessionFusedGenerator(parts.base, ExactCells(v, nan), PRODUCTS, ON)
+    assert fallback.generate("U1", 10, SESSION) == parts.base.generate("U1", 10, SESSION)
+
+
+def test_gru_log_softmax_has_no_underflow(parts: Parts) -> None:
+    gru = _gru(parts.session_vocab)
+    clicks = ["P010", "P003"]
+    probs, logp = gru.next_cell_probabilities(clicks), gru.next_cell_log_probabilities(clicks)
+    assert probs is not None and logp is not None
+    assert np.allclose(np.log(probs), logp)
+    with torch.no_grad():  # extreme logits: plain softmax underflows to exact zeros
+        gru._model.head.bias.copy_(torch.linspace(-2000.0, 2000.0, parts.session_vocab.n_targets))
+    other = ["P011", "P004"]  # new input -> new forward pass with the extreme head
+    probs, logp = gru.next_cell_probabilities(other), gru.next_cell_log_probabilities(other)
+    assert probs is not None and logp is not None
+    assert (probs == 0.0).any() and np.isfinite(logp).all()
+    out = SessionFusedGenerator(parts.base, gru, PRODUCTS, ON).generate(
+        "U1", 20, SessionState(session_id="S9", recent_clicks=other)
+    )
+    assert out and all(np.isfinite(c.score) for c in out)
+
+
+def test_gru_cache_is_exact_per_input_and_per_instance(parts: Parts) -> None:
+    from src.recommendation.session.encoder import CACHE_SIZE
+
+    a, b = _gru(parts.session_vocab), _gru(parts.session_vocab)
+    torch.manual_seed(1)
+    b._model.head.reset_parameters()  # a different model version
+    clicks = ["P010", "P003"]
+    pa, pb = a.next_cell_probabilities(clicks), b.next_cell_probabilities(clicks)
+    assert pa is not None and pb is not None and not np.allclose(pa, pb)  # no sharing
+    assert a.forward_calls == 1 and b.forward_calls == 1
+    # same input from another user / session -> the same (pure-function) prediction
+    again = a.next_cell_probabilities(list(clicks))
+    assert again is not None and np.array_equal(again, pa) and a.forward_calls == 1
+    # eviction: after CACHE_SIZE other distinct inputs the entry is recomputed, identically
+    ids = [p.product_id for p in PRODUCTS]
+    seen = {a._clicks.encode(clicks, 5).tobytes()}
+    for first in ids:
+        for second in ids:
+            for third in ids[:3]:
+                key = a._clicks.encode([first, second, third], 5).tobytes()
+                if key not in seen and len(seen) <= CACHE_SIZE + 5:
+                    seen.add(key)
+                    a.next_cell_probabilities([first, second, third])
+    assert len(seen) > CACHE_SIZE + 1
+    calls = a.forward_calls
+    recomputed = a.next_cell_probabilities(clicks)
+    assert a.forward_calls == calls + 1 and recomputed is not None
+    assert np.array_equal(recomputed, pa)

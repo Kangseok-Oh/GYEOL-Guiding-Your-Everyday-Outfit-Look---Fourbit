@@ -7,13 +7,18 @@ max_len known clicks are used.
 - encode(clicks) -> float32 [hidden_dim]: final GRU state; zeros for an empty session.
 - interest(clicks) -> "category_l1 / category_l3" of the most likely NEXT view cell, or
   None for an empty session (the API's session_interest).
-- next_cell_probabilities(clicks) -> softmax over the target cells; the Two-Tower
-  session fusion (candidate/session_fusion.py) uses it as the short-term interest.
+- next_cell_probabilities(clicks) / next_cell_log_probabilities(clicks) -> softmax /
+  log-softmax over the target cells; the Two-Tower session fusion
+  (candidate/session_fusion.py) uses the log form as the short-term interest.
 CPU inference under torch.inference_mode(); deterministic for a fixed artifact.
 
-One request calls the GRU through both the fusion (next_cell_probabilities) and the API
-(interest) with the same session. A small LRU cache keyed by the encoded input rows
-(the last max_len known clicks) makes that one forward pass per session state.
+One request calls the GRU through both the fusion and the API (interest) with the same
+session. A small LRU cache makes that one forward pass per session state. The key is the
+encoded model input itself (attribute rows of the last max_len known clicks), and the
+model is a pure function of it (eval mode, no user/session input), so an entry can never
+answer for a different input. The cache belongs to this instance: loading another GRU
+version builds a new encoder (and ModelSet reloads two_tower with it), so no prediction
+survives a model change.
 """
 
 import threading
@@ -83,6 +88,13 @@ class GRUSessionEncoder:
         if out is None:
             return None
         return torch.softmax(out.logits[0].double(), dim=-1).numpy()
+
+    def next_cell_log_probabilities(self, clicks: Sequence[str]) -> NDArray[np.float64] | None:
+        """log-softmax over target cells (exact, no underflow); None for empty sessions."""
+        out = self._run(clicks)
+        if out is None:
+            return None
+        return torch.log_softmax(out.logits[0].double(), dim=-1).numpy()
 
     def interest(self, clicks: Sequence[str]) -> str | None:
         out = self._run(clicks)

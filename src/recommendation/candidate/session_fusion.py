@@ -30,6 +30,24 @@ Method (all terms are natural-log probabilities, so they share one scale):
   exist in both the GRU vocabulary and the indexed catalog. An item whose cell the GRU
   does not know keeps its score unchanged (no evidence either way).
 
+Scale of s (why the correction is compatible, and its limit):
+  s = [u ; 1] . [v_i ; b_i] is the logit the Two-Tower was trained with: natural-log
+  sampled softmax over 1 positive + 4 uniformly drawn negatives. With a uniform proposal
+  the logQ correction is a constant, so s is the model's log P_long(i | u) up to an
+  additive per-user constant. That constant cancels exactly: log P_long(c | u) is
+  normalised by logsumexp over cells, and within a cell the shift is the same for every
+  item. The algebra (identical within-cell order, w = 0 -> base) holds for any s.
+  What is NOT guaranteed is the temperature: sampled softmax with 4 negatives does not
+  calibrate exp(s) to the full-catalog likelihood, so P_long(c | u) may be sharper or
+  flatter than the truth. The GRU side is a full softmax over its 341 cells (cross
+  entropy on next views). Hence w is an effective weight, not an exact posterior mixing
+  probability; no calibration or tuning was done (decisions.md "장기·단기 관심 결합").
+
+Numerics: P_short comes from the GRU's exact log-softmax (no underflow); a zero or -inf
+probability from another encoder is floored at log(smallest normal double) so scores
+stay finite (that cell sorts last); NaN / +inf inputs fall back to the base generator.
+P_long uses a max-shifted logsumexp per cell (float32 scores, float64 reductions).
+
 Pool: the base FAISS pool (same rows and exact float64 scores as the base generator)
 plus the per_cell best long-term items of the GRU's top_cells cells, so a cell the
 session points to can enter even if FAISS ranked it low. Output: top n by fused score,
@@ -97,6 +115,11 @@ class CellProbabilityEncoder(Protocol):
     def next_cell_probabilities(self, clicks: Sequence[str]) -> NDArray[np.float64] | None: ...
 
 
+# Floor for log-probabilities: an exact zero (or -inf) becomes the smallest normal double's
+# log (~ -708) so every fused score stays finite; such a cell simply sorts last.
+LOG_FLOOR = float(np.log(np.finfo(np.float64).tiny))
+
+
 @dataclass(frozen=True)
 class FusionTerms:
     """Per-request diagnostics (cell labels and probabilities), for demos and tests."""
@@ -147,12 +170,31 @@ class SessionFusedGenerator:
         # exact_fallbacks, data_cutoff, query(), ... stay available as on the base generator
         return getattr(self.base, name)
 
+    def _short_log(self, clicks: Sequence[str]) -> NDArray[np.float64] | None:
+        """GRU next-cell log-probabilities: the exact log-softmax when the encoder offers it
+        (GRUSessionEncoder), else log of the probabilities floored at LOG_FLOOR."""
+        log_fn = getattr(self.encoder, "next_cell_log_probabilities", None)
+        if callable(log_fn):
+            logp: NDArray[np.float64] | None = log_fn(clicks)
+            return logp
+        probs = self.encoder.next_cell_probabilities(clicks)
+        if probs is None:
+            return None
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out: NDArray[np.float64] = np.log(np.asarray(probs, dtype=np.float64))
+        return out
+
     def _terms(
-        self, query: NDArray[np.float32], probs: NDArray[np.float64]
+        self, query: NDArray[np.float32], log_probs: NDArray[np.float64]
     ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]] | None:
-        """(delta per shared cell slot, log P_short, log P_long), or None when unusable."""
+        """(delta per shared cell slot, log P_short, log P_long), or None when unusable
+        (no shared cell, or any NaN / +inf in the inputs -> the caller uses the base)."""
         if len(self._present) == 0:
             return None
+        short = np.asarray(log_probs, dtype=np.float64)[self._present]
+        if np.isnan(short).any() or np.isposinf(short).any():
+            return None
+        short = np.maximum(short, LOG_FLOOR)  # zero probability -> finite floor
         s_all = (self.base.item_vectors @ query[0]).astype(np.float64)
         grouped = s_all[self._order]
         peak = np.maximum.reduceat(grouped, self._starts)
@@ -160,12 +202,10 @@ class SessionFusedGenerator:
                                self._starts)  # fmt: skip
         lse = peak + np.log(mass)
         log_long = lse - _logsumexp(lse)
-        short = probs[self._present]
-        total = float(short.sum())
-        if not total > 0.0:
-            return None
-        log_short = np.log(np.maximum(short / total, np.finfo(np.float64).tiny))
+        log_short = short - _logsumexp(short)  # renormalised over the shared cells
         delta = self.settings.weight * (log_short - log_long)
+        if not np.isfinite(delta).all():
+            return None
         return delta, log_short, log_long
 
     def _extra_rows(self, query: NDArray[np.float32], log_short: NDArray[np.float64],
@@ -188,10 +228,10 @@ class SessionFusedGenerator:
 
     def explain(self, user_id: str, session: SessionState, top: int = 5) -> FusionTerms | None:
         query = self.base.query(user_id)
-        probs = self.encoder.next_cell_probabilities(session.recent_clicks)
-        if query is None or probs is None:
+        log_probs = self._short_log(session.recent_clicks)
+        if query is None or log_probs is None:
             return None
-        terms = self._terms(query, probs)
+        terms = self._terms(query, log_probs)
         if terms is None:
             return None
         _, log_short, log_long = terms
@@ -205,11 +245,11 @@ class SessionFusedGenerator:
     def generate(self, user_id: str, n: int, session: SessionState) -> list[Candidate]:
         if not self.settings.enabled or not session.recent_clicks or n <= 0:
             return self.base.generate(user_id, n, session)
-        probs = self.encoder.next_cell_probabilities(session.recent_clicks)
+        log_probs = self._short_log(session.recent_clicks)
         query = self.base.query(user_id)
-        if probs is None or query is None:
+        if log_probs is None or query is None:
             return self.base.generate(user_id, n, session)
-        terms = self._terms(query, probs)
+        terms = self._terms(query, log_probs)
         if terms is None:
             return self.base.generate(user_id, n, session)
         delta, log_short, _ = terms
