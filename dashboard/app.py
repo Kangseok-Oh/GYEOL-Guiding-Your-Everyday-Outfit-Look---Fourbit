@@ -14,6 +14,7 @@ from data import (  # streamlit run: 스크립트 dir이 sys.path에 옴
     TARGETS,
     api_search,
     load_result,
+    load_search_api_latency,
     product_image_file,
 )
 
@@ -67,11 +68,26 @@ else:
         f"{search_result['ndcg_at_10']:.3f}",
         _target_note(search_result["ndcg_at_10"] >= TARGETS["ndcg_at_10"]),
     )
-    cols[2].metric(
-        "p95 지연",
-        f"{search_result['p95_ms']:.0f}ms",
-        _target_note(search_result["p95_ms"] <= TARGETS["p95_ms"]),
-    )
+    api_latency = None if use_sample else load_search_api_latency()
+    if api_latency is not None:  # 공식 수치: docker compose에서 잰 검색 API p95 (D 측정)
+        cols[2].metric(
+            "검색 API p95",
+            f"{api_latency['p95_ms']:.0f}ms",
+            _target_note(api_latency["p95_ms"] <= TARGETS["p95_ms"]),
+        )
+        names = {"search_text": "텍스트", "search_image": "이미지", "search_hybrid": "하이브리드"}
+        st.caption(
+            "검색 API p95 (HTTP 포함, 100회): "
+            + ", ".join(f"{names.get(k, k)} {v:.0f}ms" for k, v in api_latency["by_type"].items())
+            + f" · CPU {api_latency.get('cpu_count') or '?'}코어 · "
+            + f"측정 {str(api_latency.get('measured_at') or '?')[:10]} · docs/latency.json"
+        )
+    else:
+        cols[2].metric(
+            "p95 지연",
+            f"{search_result['p95_ms']:.0f}ms",
+            _target_note(search_result["p95_ms"] <= TARGETS["p95_ms"]),
+        )
 
     per_type = search_result.get("per_query_type")
     if per_type:
@@ -85,7 +101,7 @@ else:
         )
         if "p95_ms" in df:  # 응답 시간은 단위가 달라 따로 보여 준다
             st.caption(
-                "쿼리 종류별 p95 (검색 엔진 한 건, HTTP 제외): "
+                "평가 실행 중 잰 쿼리 종류별 p95 (검색 엔진 한 건, HTTP 제외): "
                 + ", ".join(
                     f"{t} {v:.0f}ms" for t, v in zip(df["쿼리 종류"], df["p95_ms"], strict=True)
                 )
