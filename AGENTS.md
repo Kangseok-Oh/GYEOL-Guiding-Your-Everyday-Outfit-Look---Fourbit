@@ -37,8 +37,7 @@
 .
 ├── AGENTS.md / CLAUDE.md
 ├── pyproject.toml / uv.lock
-├── docker-compose.yml          # Redis + API + 대시보드 (+ 시뮬레이터)
-├── docker-compose.gpu.yml      # GPU override (선택)
+├── docker-compose.yml          # Redis + API + 대시보드 + 실시간 시뮬레이터 + CT 모니터
 ├── configs/
 │   ├── config.yaml             # 하이퍼파라미터, 경로, 임계값
 │   └── simulator.yaml          # 페르소나 비율, 전이 확률, 규모
@@ -100,7 +99,6 @@ uv run pytest                # 테스트
 uv run ruff check . && uv run ruff format .
 uv run mypy src
 docker compose up            # 전체 시스템 실행
-docker compose -f docker-compose.yml -f docker-compose.gpu.yml up   # GPU 사용 시
 ```
 
 - **패키지를 임의로 추가하거나 업그레이드하지 않는다.** 필요하면 이유와 함께 사람에게 제안한다.
