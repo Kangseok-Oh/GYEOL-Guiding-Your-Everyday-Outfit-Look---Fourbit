@@ -2,10 +2,13 @@ import copy
 import json
 import threading
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
+import pandas as pd
 import pytest
 from fastapi.testclient import TestClient
 
@@ -14,11 +17,14 @@ from src.common.settings import get_settings
 from src.serving.app import app
 from src.serving.benchmark import (
     WARM_USER,
+    event_time,
     http_caller,
     main,
     run_benchmark,
     to_json,
 )
+
+KST = ZoneInfo("Asia/Seoul")
 
 
 @pytest.fixture(scope="module")
@@ -99,3 +105,22 @@ def test_main_reports_unreachable_server(tmp_path: Path, monkeypatch: pytest.Mon
         assert not out.exists()
     finally:
         get_settings.cache_clear()
+
+
+def test_event_time_follows_log_clock(tmp_path: Path) -> None:
+    """벤치마크 이벤트는 실시간 로그 끝(시뮬레이션 날짜)에 붙는다. 실제 시각으로 밀지 않는다."""
+    config = copy.deepcopy(get_config())
+    config["paths"]["events"] = str(tmp_path / "events.parquet")
+    config["paths"]["live_events"] = str(tmp_path / "live.jsonl")
+    wall = datetime(2026, 11, 29, 12, tzinfo=KST)
+    assert event_time(config, wall) == wall  # 로그가 없으면 실제 시각
+
+    last = datetime(2019, 11, 1, 3, tzinfo=KST)
+    pd.DataFrame(
+        {
+            "timestamp": pd.Series(
+                [last - timedelta(hours=1), last], dtype="datetime64[ns, Asia/Seoul]"
+            )
+        }  # fmt: skip
+    ).to_parquet(config["paths"]["events"])
+    assert event_time(config, wall) == last + timedelta(microseconds=1)
