@@ -1,0 +1,92 @@
+{
+  "measured_at": "2026-11-29T11:36:33.867957+09:00",
+  "base_url": "http://localhost:8000",
+  "feature_store_backend": "redis",
+  "hardware": {
+    "platform": "Linux-5.15.167.4-microsoft-standard-WSL2-x86_64-with-glibc2.39",
+    "machine": "x86_64",
+    "processor": "x86_64",
+    "cpu_count": 16,
+    "python": "3.12.3"
+  },
+  "all_within_budget": true,
+  "results": [
+    {
+      "name": "search_text",
+      "budget_key": "search_api",
+      "budget_ms": 200.0,
+      "ok": true,
+      "p50_ms": 74.71825800007537,
+      "p95_ms": 76.6210253998679,
+      "mean_ms": 74.91868560000512,
+      "max_ms": 94.46364999985235,
+      "n_calls": 100
+    },
+    {
+      "name": "search_image",
+      "budget_key": "search_api",
+      "budget_ms": 200.0,
+      "ok": true,
+      "p50_ms": 113.14354100022683,
+      "p95_ms": 125.45205625019662,
+      "mean_ms": 115.84649623999667,
+      "max_ms": 153.8772539997808,
+      "n_calls": 100
+    },
+    {
+      "name": "search_hybrid",
+      "budget_key": "search_api",
+      "budget_ms": 200.0,
+      "ok": true,
+      "p50_ms": 115.72116849993108,
+      "p95_ms": 122.66620254972621,
+      "mean_ms": 116.74196868999388,
+      "max_ms": 155.23925400020744,
+      "n_calls": 100
+    },
+    {
+      "name": "recommend_cold",
+      "budget_key": "recommend_api",
+      "budget_ms": 200.0,
+      "ok": true,
+      "p50_ms": 3.2257364998713456,
+      "p95_ms": 3.544134250046227,
+      "mean_ms": 3.2544006599937347,
+      "max_ms": 3.7882189999436378,
+      "n_calls": 100
+    },
+    {
+      "name": "recommend_warm",
+      "budget_key": "recommend_api",
+      "budget_ms": 200.0,
+      "ok": true,
+      "p50_ms": 8.288581000215345,
+      "p95_ms": 8.708170050181252,
+      "mean_ms": 11.230352370007495,
+      "max_ms": 309.47381299984045,
+      "n_calls": 100
+    },
+    {
+      "name": "candidate_generation",
+      "budget_key": "candidate_generation",
+      "budget_ms": 100.0,
+      "ok": true,
+      "p50_ms": 1.7903944999488886,
+      "p95_ms": 2.001651500063417,
+      "mean_ms": 1.7944774800025698,
+      "max_ms": 2.0905870001115545,
+      "n_calls": 100
+    },
+    {
+      "name": "feature_lookup",
+      "budget_key": "feature_lookup",
+      "budget_ms": 10.0,
+      "ok": true,
+      "p50_ms": 0.2250144998470205,
+      "p95_ms": 0.2413629499869785,
+      "mean_ms": 0.22143203001178335,
+      "max_ms": 0.26459099990461254,
+      "n_calls": 100
+    }
+  ]
+}
