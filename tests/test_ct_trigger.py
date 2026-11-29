@@ -271,3 +271,26 @@ def test_cli_requests_at_log_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     [request] = _requests(tmp_path)
     last = TRAINED_UNTIL + timedelta(minutes=threshold - 1)
     assert request.triggered_at == last + timedelta(microseconds=1)  # 실제 시각이 아니다
+
+
+def test_cli_every_survives_a_failed_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """반복 실행 중 한 번 실패해도 멈추지 않고 다음 주기에 다시 확인한다 (compose monitor)."""
+    config_path = tmp_path / "config.yaml"
+    text = DEFAULT_CONFIG_PATH.read_text(encoding="utf-8")
+    config_path.write_text(text.replace("models_dir: models", f"models_dir: {tmp_path / 'models'}"),
+                           encoding="utf-8")  # fmt: skip
+    monkeypatch.setenv("GYEOL_CONFIG_PATH", str(config_path))
+    calls: list[int] = []
+
+    def flaky_check(self: RetrainTrigger, now: datetime, metrics: object = None) -> None:
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError("로그를 읽는 중 실패")
+        if len(calls) == 2:
+            raise KeyboardInterrupt  # 두 번째 주기까지 돌았으면 테스트를 끝낸다
+
+    monkeypatch.setattr(RetrainTrigger, "check", flaky_check)
+    monkeypatch.setattr("src.pipeline.monitor.__main__.time.sleep", lambda s: None)
+    with pytest.raises(KeyboardInterrupt):
+        main(["--every", "1"])
+    assert len(calls) == 2

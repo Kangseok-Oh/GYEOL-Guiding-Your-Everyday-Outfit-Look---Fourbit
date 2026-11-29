@@ -142,11 +142,12 @@ uv run --env-file .env python -m src.search.build    # 가중치 받기(처음 1
 ### Docker로 전체 실행
 
 ```bash
-docker compose up --build    # Redis + API(:8000) + 대시보드(:8501)
+docker compose up --build    # Redis + API(:8000) + 대시보드(:8501) + 실시간 시뮬레이터 + CT 모니터
 ```
 
 - `data/`, `models/`, `configs/`는 이미지에 넣지 않고 읽기 전용 볼륨으로 마운트한다. CLIP 가중치도 `models/hf/`에서 읽는다 (위 절).
 - 예외로 `data/live/`는 쓰기 가능하게 마운트한다. API가 `POST /api/events`로 받은 이벤트를 `data/live/events.jsonl`에 덧붙인다 (아래 절). Linux에서는 처음 한 번 `mkdir -p data/live`로 만들어 두고, 호스트 사용자 uid가 1000이 아니면 `chmod 777 data/live`로 컨테이너 사용자가 쓸 수 있게 한다. 쓸 수 없으면 API가 시작에 실패한다.
+- CT 모니터(`monitor` 서비스)는 10분마다 지표·신규 로그를 확인하고 `models/_retrain/requests/`에 재학습 요청을 쓴다. 그래서 이 서비스만 `models/`를 쓰기 가능하게 마운트한다(쓰는 곳은 `_retrain/`뿐). Linux에서 호스트 사용자 uid가 1000이 아니면 `models/`에 컨테이너 사용자가 쓸 수 있게 권한을 준다. 재학습 job은 호스트에서 실행한다 (아래 "CT 모니터").
 - `.env`가 없으면 기본값으로 실행된다. compose 안에서 `REDIS_HOST`는 항상 `redis`다.
 - 이미지는 `docker/Dockerfile` 하나에서 `api`, `dashboard` target으로 나뉜다.
 
@@ -174,7 +175,7 @@ uv run --env-file .env python -m src.serving.benchmark --output docs/latency.jso
 
 ```bash
 uv run --env-file .env python -m src.pipeline.monitor              # 한 번 확인
-uv run --env-file .env python -m src.pipeline.monitor --every 600  # 600초마다 확인
+uv run --env-file .env python -m src.pipeline.monitor --every 600  # 600초마다 확인 (docker compose의 monitor 서비스와 같음)
 uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.18   # 지표 수동 입력
 ```
 

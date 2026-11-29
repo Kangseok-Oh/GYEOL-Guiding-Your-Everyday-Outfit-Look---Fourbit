@@ -108,7 +108,10 @@ class StagedRecommender:
         as_of: datetime | None = None,
         with_trace: bool = False,
     ) -> RecommendationResult:
-        # TODO(D): as_of 지정 시 그 시각 이전 피처만 쓰도록 FeatureStore 시점 조회 추가
+        # as_of는 랭킹 요청 시각(RankingContext.request_time)으로만 쓴다.
+        # FeatureStore에는 as_of 이전 이벤트만 있어야 하며, 오프라인·A/B 러너
+        # (OfflineRunner.from_events)가 as_of 이전 로그로 저장소를 만들어 지킨다.
+        # 그래서 여기서 시점 조회를 따로 하지 않는다
         total_start = time.perf_counter()
         features = self._store.get(user_id)
         session = features.session_state()

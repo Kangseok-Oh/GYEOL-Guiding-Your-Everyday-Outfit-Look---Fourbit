@@ -39,10 +39,16 @@ def main(argv: list[str] | None = None) -> int:
     trigger = RetrainTrigger.from_config(get_config())
     manual = parse_metrics(args.metric)
     while True:
-        metrics = manual or trigger.measure_metrics().metrics
-        trigger.check(trigger.log_now(datetime.now(KST)), metrics)  # 로그 시계 (trigger.py)
         if args.every is None:
+            metrics = manual or trigger.measure_metrics().metrics
+            trigger.check(trigger.log_now(datetime.now(KST)), metrics)  # 로그 시계 (trigger.py)
             return 0
+        try:
+            metrics = manual or trigger.measure_metrics().metrics
+            trigger.check(trigger.log_now(datetime.now(KST)), metrics)
+        except Exception:
+            # 반복 실행(compose monitor 서비스)은 한 번의 실패로 멈추지 않는다
+            logger.exception("[CT Monitor] 확인 실패. %s초 뒤 다시 확인한다", args.every)
         time.sleep(args.every)
 
 
