@@ -6,64 +6,74 @@
 
 ## 개요
 
-| 기능 | 엔드포인트 |
+| 기능 | 엔드포인트 · 실행 |
 |---|---|
-| 멀티모달 검색 (텍스트 · 이미지 · 하이브리드) | `POST /api/search` |
-| 개인화 추천 (후보 생성 → 랭킹 → 재랭킹 + MAB + 세션) | `GET /api/recommend?user_id=&top_n=` |
+| 멀티모달 검색 (텍스트 · 이미지 · 하이브리드, 사진 + 바꿀 속성) | `POST /api/search` |
+| 개인화 추천 (후보 생성 → 랭킹 → 재랭킹, 세션 단기 관심 결합) | `GET /api/recommend?user_id=&top_n=` |
+| 행동 이벤트 수집 (실시간 피처 · MAB 보상) | `POST /api/events` |
 | 평가 · A/B 테스트 대시보드 | `http://localhost:8501` |
-| 시뮬레이터 + 전체 실행 | `docker compose up` |
+| 전체 실행 (실시간 시뮬레이터 · CT 모니터 포함) | `docker compose up` |
 
 ## 아키텍처
 
-목표 구성이다. 모델·검색 엔진이 준비되기 전에는 같은 자리에 stub 구현이 들어가 있다 (`src/serving/stubs.py`).
+모델·검색 인덱스 파일이 없으면 그 자리는 stub 구현으로 돈다 (`src/serving/stubs.py`, API 시작 로그에 표시).
 
 ### 온라인: `docker compose up`
 
 ```mermaid
 flowchart LR
-    SIM["시뮬레이터<br/>(6 페르소나)"]
+    SIM["실시간 시뮬레이터<br/>(가상 사용자)"]
     DASH["대시보드 :8501<br/>Streamlit"]
+    MON["CT 모니터<br/>10분마다"]
 
     subgraph API["API 서버 :8000 (FastAPI)"]
         direction TB
-        SEARCH["POST /api/search<br/>CLIP 인코더 → FAISS"]
+        SEARCH["POST /api/search<br/>SigLIP → FAISS HNSW<br/>+ BM25 결합 · 수정형 검색"]
         subgraph REC["GET /api/recommend"]
             direction LR
-            S1["Stage 1<br/>Two-Tower<br/>후보 300개"] --> S2["Stage 2<br/>DeepFM<br/>CTR 예측"] --> S3["Stage 3<br/>Re-ranking<br/>다양성 · MAB · 신규 상품"]
-            GRU["세션 인코더<br/>GRU"] -.->|"단기 관심"| S1
-            COLD["cold start<br/>인기 + 트렌딩"] -.->|"이력 5개 미만"| S3
+            S1["Stage 1<br/>Two-Tower<br/>후보 300개"] --> S2["Stage 2<br/>DeepFM<br/>CTR 예측"] --> S3["Stage 3<br/>Re-ranking<br/>노출 벌점 · 다양성<br/>MAB · 신규 상품"]
+            GRU["세션 인코더<br/>GRU"] -.->|"단기 관심 결합"| S1
+            COLD["cold start<br/>인기 · 트렌딩 · 본 셀 인기"] -.->|"이력 5개 미만"| S3
         end
         EVENTS["POST /api/events"]
     end
 
     REDIS[("Redis<br/>Feature Store")]
     MODELS[/"models/<br/>CURRENT 버전"/]
+    LOGS[("이벤트 로그<br/>배치 + 실시간")]
+    REPORTS[/"docs/ · data/eval/<br/>평가 · A/B 결과"/]
 
-    SIM -->|"검색 · 추천 요청"| API
+    SIM -->|"추천 요청"| REC
     SIM -->|"노출 · 클릭 · 구매"| EVENTS
     EVENTS -->|"실시간 피처"| REDIS
     EVENTS -->|"탐색 보상"| S3
+    EVENTS -->|"덧붙이기"| LOGS
+    LOGS -.->|"시작 시 피처 적재"| REDIS
     REDIS -->|"최근 조회 · 세션 클릭"| REC
-    MODELS -.->|"시작 시 로딩"| API
-    DASH -->|"지표 · A/B 결과"| API
+    MODELS -.->|"CURRENT 바뀌면 다시 로딩"| API
+    LOGS --> MON
+    MON -->|"재학습 요청"| MODELS
+    DASH -->|"검색 체험"| SEARCH
+    REPORTS --> DASH
 ```
 
 ### 오프라인: 데이터 · 학습 · Continuous Training
 
 ```mermaid
 flowchart LR
-    HM[("H&M 원본<br/>5만 건 샘플")] --> PREP["전처리 · 한국어화"] --> PROD[("products")]
-    PROD --> SIMB["시뮬레이터<br/>배치 생성"] --> EV[("events<br/>100만 건+")]
+    HM[("H&M 상품<br/>104,106건")] --> PREP["전처리 · 한국어화"] --> PROD[("products")]
+    PROD --> SIMB["시뮬레이터 배치 생성<br/>페르소나 · 상품 매력도"] --> EV[("events<br/>100만 건")]
     EV --> SPLIT["시간 기반 분할<br/>train / valid / test = 8:1:1"]
     SPLIT --> TRAIN["학습<br/>Two-Tower · DeepFM · GRU"]
-    PROD --> IDX["CLIP 임베딩<br/>FAISS 인덱스"]
+    PROD --> IDX["SigLIP 임베딩<br/>FAISS 인덱스 · BM25"]
     TRAIN --> VER[/"models/모델/vN<br/>meta.json · CURRENT"/]
     IDX --> VER
     SPLIT --> EVAL["오프라인 평가<br/>as_of 고정 러너 · metrics.py"]
     VER --> EVAL
-    EV --> MON["CT 모니터<br/>신규 로그 · HitRate"]
+    LIVE[("실시간 로그")] --> MON["CT 모니터<br/>신규 로그 · HitRate · CTR"]
     VER --> MON
-    MON -->|"임계값 초과"| REQ[/"재학습 요청"/] --> TRAIN
+    MON -->|"기준 초과"| REQ[/"재학습 요청"/] --> JOB["재학습 job<br/>(호스트)"] --> NEW[/"새 버전 발행"/]
+    NEW --> CMP["비교 평가<br/>cutoff 이후 구간"] -->|"사람이 활성화"| VER
 ```
 
 | 단계 | 담당 | 위치 |
@@ -75,12 +85,12 @@ flowchart LR
 
 | 구성 요소 | 기술 |
 |---|---|
-| 멀티모달 임베딩 | CLIP (transformers) |
-| 벡터 검색 | FAISS (IVF+PQ / HNSW) |
-| 후보 생성 | Two-Tower |
-| 랭킹 | DeepFM |
+| 멀티모달 임베딩 | SigLIP 다국어 (`google/siglip-base-patch16-256-multilingual`, transformers) |
+| 벡터 검색 | FAISS HNSW + BM25(kiwipiepy 형태소) RRF 결합 |
+| 후보 생성 | Two-Tower (FAISS HNSW) + 세션 GRU 단기 관심 결합 |
+| 랭킹 | DeepFM (상품 과거 CTR 피처) |
 | 세션 인코더 | GRU |
-| 재랭킹 | 다양성 규칙, MAB, 신규 상품 노출 |
+| 재랭킹 | 노출 벌점(Coverage), 다양성 규칙, MAB, 신규 상품 노출, cold start 폴백 |
 | Feature Store | Redis |
 | API | FastAPI |
 | 대시보드 | Streamlit + Plotly |
@@ -158,6 +168,14 @@ docker compose up --build    # Redis + API(:8000) + 대시보드(:8501) + 실시
 - 시뮬레이터 배치 로그를 다시 만들면 `data/live/`도 지운다. 이전 시뮬레이션의 이벤트가 섞인다.
 - 오프라인 평가(`src/recommendation/pipeline.py`)는 이 파일을 읽지 않는다.
 
+### 실시간 시뮬레이터
+
+`docker compose up`의 `simulator` 서비스(`src/serving/sim_driver.py`)가 가상 사용자로 API를 계속 호출한다. 방문마다 가입한 사용자 하나를 골라 `GET /api/recommend`로 추천을 받고, 시뮬레이터 반응(노출·클릭·장바구니·구매)을 `POST /api/events`로 보낸다. 설정은 `configs/simulator.yaml`의 `realtime`이다.
+
+- 시뮬레이션 시계: 배치 데이터 다음 날(`date.sim_date`) 또는 실시간 로그 마지막 이벤트 다음부터 실제 1초에 1분(`time_scale` 60)씩 간다.
+- 속도: 초당 추천 `requests_per_second`(2)회. 끄려면 `realtime.enabled: false` 또는 `docker compose stop simulator`.
+- 응답 시간을 잴 때는 부하가 섞이지 않게 먼저 `docker compose stop simulator`를 한다.
+
 ### 응답 시간 측정
 
 서버를 띄운 상태에서 명세 조건(warm-up 10회 후 100회 호출의 p95)으로 검색·추천 API, 후보 추출, 피처 조회를 잰다. 예산은 `configs/config.yaml`의 `latency.budgets_ms`이고, 하나라도 넘으면 종료 코드 1이다.
@@ -180,11 +198,10 @@ uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.1
 ```
 
 - `--metric`을 주지 않으면 실시간 로그(`data/live/events.jsonl`)로 HitRate@50·CTR를 계산한다. 추천이 `monitor_min_requests`(200)건보다 적으면 계산하지 않는다.
-
 - 기준 시각은 이벤트 로그의 마지막 이벤트 직후다 (이벤트가 시뮬레이션 날짜라서). 요청 시각이 곧 재학습 데이터의 끝이 된다.
 - 재학습 job이 처리하지 않은 요청이 있거나, 발행된 새 버전이 아직 활성화되지 않은 모델은 다시 요청하지 않는다.
 
-요청이 생기면 호스트에서 재학습 job(C)을 실행한다. 컨테이너는 `models/`를 읽기 전용으로 마운트하므로 호스트에서 돌린다.
+요청이 생기면 호스트에서 재학습 job(C)을 실행한다. 학습이 무거워 서빙과 같은 자원에서 자동으로 돌리지 않고, compose에도 넣지 않았다.
 
 ```bash
 uv run --env-file .env python -m src.pipeline.retrain --pending    # 결과: models/_retrain/results/<요청>.json
@@ -204,6 +221,7 @@ printf 'v3\n' > models/session_gru/CURRENT
 uv run --env-file .env python -m src.pipeline.monitor.compare --result models/_retrain/results/<요청>.json
 # → docs/ct_comparison_<cutoff>.json · .md: 운영(CURRENT)·도전 버전의 HitRate·NDCG·Coverage와 사용자별 차이의 신뢰구간
 ```
+
 - **A의 최종 TEST 평가가 끝나기 전에는 재학습 버전을 활성화하지 않는다.** TEST 기간 이벤트로 학습한 버전이다.
 - 쓰지 않기로 한 버전은 `models/<model>/v<N>` 디렉터리를 지우거나 `models/` 밖으로 옮긴다. 그래야 모니터가 활성화 대기를 풀고 다음 확인에서 다시 요청한다.
 - 되돌리려면 `CURRENT`를 이전 버전으로 다시 쓴다.
@@ -223,5 +241,8 @@ uv run --env-file .env python -m src.pipeline.monitor.compare --result models/_r
 
 ## 실험 리포트
 
-- [docs/](docs/) — 검색 · 추천 · A/B 테스트 리포트 (TODO)
 - [docs/decisions.md](docs/decisions.md) — 설계 결정 기록
+- [docs/search_report.md](docs/search_report.md) — 검색 실험 리포트
+- [docs/latency.json](docs/latency.json) — API 응답 시간 측정 결과 (`src.serving.benchmark`)
+- `docs/offline_evaluation_<split>.md` — 오프라인 추천 평가 (`python -m src.evaluation.offline`이 만든다)
+- 추천 · A/B 테스트 · 최종 리포트 (작성 중)
