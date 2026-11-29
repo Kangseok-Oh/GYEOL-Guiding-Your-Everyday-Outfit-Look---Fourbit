@@ -1,6 +1,7 @@
 # 전체 시스템: docker compose up
 # 실행 환경 값은 .env에서 읽는다 (없으면 기본값). cp .env.example .env
 # simulator: 가상 사용자가 API를 계속 호출하는 실시간 시뮬레이터 (configs/simulator.yaml realtime)
+# monitor: CT 모니터. 10분마다 지표·신규 로그를 확인하고 재학습 요청을 쓴다 (재학습 job은 호스트에서 실행)
 
 x-app: &app
   build:
@@ -91,3 +92,24 @@ services:
         condition: service_healthy
     mem_limit: 2g
     restart: on-failure
+
+  monitor:
+    <<: *app
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: api
+    # API 이미지를 그대로 쓰고 실행 명령만 바꾼다. 실시간 로그로 HitRate·CTR를 계산하고(#92), 기준을 넘으면
+    # models/_retrain/requests/에 재학습 요청을 쓴다. 재학습 job(python -m src.pipeline.retrain --pending)은
+    # 학습이 무거워 호스트에서 실행한다 (README "CT 모니터"). 모델이 없으면 확인만 건너뛰고 계속 돈다
+    command: ["python", "-m", "src.pipeline.monitor", "--every", "600"]
+    volumes:
+      - ./configs:/app/configs:ro
+      - ./data:/app/data:ro
+      # 모니터는 models/_retrain/requests/에만 쓴다. _retrain만 따로 마운트하면 그 디렉터리가 없을 때
+      # Docker가 root 소유로 만들어 컨테이너 사용자(uid 1000)와 호스트 재학습 job이 쓸 수 없으므로
+      # models 전체를 쓰기 가능하게 마운트한다 (모니터 코드는 모델 버전 디렉터리를 바꾸지 않는다)
+      - ./models:/app/models
+    healthcheck:
+      disable: true   # API 이미지의 HEALTHCHECK(8000 포트)는 이 컨테이너에 맞지 않는다
+    mem_limit: 1g
