@@ -32,6 +32,7 @@ from src.contracts.api import (
     SearchResultItem,
     SessionContext,
 )
+from src.contracts.search import SearchEngine
 from src.feature_store.event_log import EventLogWriter
 from src.feature_store.factory import build_feature_store, build_mab_stats
 from src.features.updater import HistoryFeatureUpdater
@@ -55,6 +56,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.services = build_services(
         config, feature_store=feature_store, mab_stats=build_mab_stats(settings, backend)
     )
+    warm_up_search(app.state.services.search_engine)
     logger.info(
         "API 서버 시작 (redis=%s:%s, feature_store=%s, 실시간 이벤트 로그=%s)",
         settings.redis_host,
@@ -72,6 +74,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if refresher is not None:
         refresher.cancel()
     await app.state.redis.aclose()
+
+
+def warm_up_search(engine: SearchEngine) -> None:
+    """요청을 받기 전에 텍스트·이미지 검색을 한 번씩 돌린다.
+
+    CLIP 인코더의 첫 실행(가중치·연산 준비)이 첫 사용자 요청에 들어가면 그 요청만 0.8초쯤 걸린다
+    (데스크톱 4코어, 이후 p95 약 80ms). 실패해도 서버는 뜨고, 첫 요청이 느릴 수 있다고 남긴다.
+    """
+    started = time.perf_counter()
+    try:
+        engine.search("워밍업", None, 1)
+        engine.search(None, Image.new("RGB", (64, 64)), 1)
+    except Exception:
+        logger.exception("검색 워밍업 실패. 첫 검색 요청이 느릴 수 있다")
+        return
+    logger.info("검색 워밍업 완료 (%.1f초)", time.perf_counter() - started)
 
 
 async def _refresh_event_log(services: Services, interval: float) -> None:
