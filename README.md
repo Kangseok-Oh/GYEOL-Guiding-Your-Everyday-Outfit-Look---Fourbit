@@ -178,6 +178,8 @@ uv run --env-file .env python -m src.pipeline.monitor --every 600  # 600초마�
 uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.18   # 지표 수동 입력
 ```
 
+- `--metric`을 주지 않으면 실시간 로그(`data/live/events.jsonl`)로 HitRate@50·CTR를 계산한다. 추천이 `monitor_min_requests`(200)건보다 적으면 계산하지 않는다.
+
 - 기준 시각은 이벤트 로그의 마지막 이벤트 직후다 (이벤트가 시뮬레이션 날짜라서). 요청 시각이 곧 재학습 데이터의 끝이 된다.
 - 재학습 job이 처리하지 않은 요청이 있거나, 발행된 새 버전이 아직 활성화되지 않은 모델은 다시 요청하지 않는다.
 

@@ -5,7 +5,8 @@
    데이터 끝은 CT 재학습 job이 만든 버전이면 meta.params.retrain.cutoff,
    아니면 meta.data.valid_end다.
    배치 로그(paths.events)와 API가 받은 실시간 로그(paths.live_events)를 합쳐 센다.
-2. 지표(HitRate@50 등)를 받으면 임계값과 비교해 성능 저하를 알린다.
+2. 지표(HitRate@50 등)를 임계값과 비교해 성능 저하를 알린다. 지표는 CLI에서 --metric으로 주거나,
+   주지 않으면 실시간 로그로 계산한다 (measure_metrics, online_metrics.py).
 3. 신규 로그가 continuous_training.retrain_new_log_threshold 이상이거나 성능 저하면
    RetrainRequest를 models/_retrain/requests/<시각>.json으로 쓴다 (계약 model_registry.py).
    C의 재학습 job(python -m src.pipeline.retrain --pending)이 이 파일을 처리한다.
@@ -21,7 +22,6 @@
 - 성능 저하 기준: 지표 < 임계값 (임계값과 같으면 목표 달성으로 본다).
 
 decisions.md "CT 트리거 대기·신규 로그 기준"
-TODO(D): 지표 계산은 A의 src/evaluation/metrics.py가 생기면 metrics 인자로 연결한다
 """
 
 import json
@@ -44,7 +44,8 @@ from src.contracts.model_registry import (
     RetrainRequest,
     version_dir,
 )
-from src.feature_store.event_log import read_events
+from src.feature_store.event_log import read_events, read_live_events
+from src.pipeline.monitor.online_metrics import OnlineMetrics, online_metrics
 from src.pipeline.monitor.registry import CurrentVersion, read_current
 from src.pipeline.retrain.job import RESULT_DIR
 
@@ -90,12 +91,16 @@ class RetrainTrigger:
         new_log_threshold: int,
         metric_thresholds: Mapping[str, float],
         live_events_path: Path | None = None,
+        recommend_k: int = 50,
+        min_requests: int = 1,
     ) -> None:
         self._models_dir = models_dir
         self._events_path = events_path
         self._live_events_path = live_events_path
         self._new_log_threshold = new_log_threshold
         self._metric_thresholds = dict(metric_thresholds)
+        self._recommend_k = recommend_k
+        self._min_requests = min_requests
 
     @classmethod
     def from_config(cls, config: dict[str, Any]) -> "RetrainTrigger":
@@ -105,6 +110,8 @@ class RetrainTrigger:
             events_path=get_path("events", config),
             live_events_path=get_path("live_events", config),
             new_log_threshold=int(ct["retrain_new_log_threshold"]),
+            recommend_k=int(config["evaluation"]["recommend_k"]),
+            min_requests=int(ct["monitor_min_requests"]),
             metric_thresholds={
                 name: float(ct[key])
                 for name, key in METRIC_THRESHOLD_KEYS.items()
@@ -148,6 +155,20 @@ class RetrainTrigger:
         logger.warning("[CT Trigger] 모델 재학습 트리거됨: %s (%s) → %s",
                        ", ".join(targets), request.reason, path)  # fmt: skip
         return MonitorReport(now, counts, metrics, degraded, request, path)
+
+    def measure_metrics(self) -> OnlineMetrics:
+        """실시간 로그로 서비스 중 지표를 계산한다 (online_metrics.py).
+
+        CURRENT 버전들이 학습한 데이터 끝 중 가장 늦은 시각 이후만 쓴다. 재학습 버전을 활성화하면
+        그 버전이 학습한 구간의 반응(이전 버전의 추천)이 지표에서 빠진다.
+        """
+        if self._live_events_path is None or not self._live_events_path.exists():
+            logger.info("[CT Monitor] 실시간 이벤트 로그가 없어 지표를 계산하지 않는다")
+            return OnlineMetrics(0, 0)
+        current = [c for m in MODELS if (c := read_current(self._models_dir, m)) is not None]
+        since = max((data_end(c.meta) for c in current), default=None)
+        window = read_live_events(self._live_events_path)
+        return online_metrics(window, self._recommend_k, self._min_requests, since)
 
     def _report_metrics(self, now: datetime, metrics: Mapping[str, float]) -> list[str]:
         degraded = []

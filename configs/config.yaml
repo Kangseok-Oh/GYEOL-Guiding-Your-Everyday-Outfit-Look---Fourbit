@@ -194,6 +194,7 @@ continuous_training:
   monitor_metrics: [hitrate_at_50, ctr]   # (명세)
   hitrate_threshold: 0.20                 # (TBD) 알림 임계값
   retrain_new_log_threshold: 10000        # (명세 예시)
+  monitor_min_requests: 200               # (D) 실시간 로그 추천이 이보다 적으면 HitRate·CTR를 계산하지 않음 (decisions.md "CT 모니터 지표 계산")
 
 abtest:
   confidence_level: 0.95       # (명세) 95% 신뢰구간
