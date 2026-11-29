@@ -5,7 +5,7 @@ import pytest
 
 from src.abtest.buckets import assign_arm
 from src.abtest.runner import ABRequest, ABRunner, format_report
-from src.abtest.significance import compare_proportions
+from src.abtest.significance import RATIO_TEST, compare_proportions, compare_ratios
 from src.abtest.stats import ArmResult, add_events
 from src.contracts.pipeline import RecommendationResult
 from src.contracts.recommendation import Reason, RecommendedItem, SessionState
@@ -107,6 +107,35 @@ def test_compare_proportions_all_success_or_all_failure() -> None:
     for test in ("chi_square", "z_test"):
         assert compare_proportions("cvr", 10, 10, 20, 20, test=test).p_value == 1.0
         assert compare_proportions("cvr", 0, 10, 0, 20, test=test).p_value == 1.0
+
+
+def test_compare_ratios_matches_pooled_rate_and_detects_difference() -> None:
+    # 사용자 200명씩, 사용자당 노출 10건. control 클릭 2건, treatment 클릭 4건
+    control = ([2] * 100 + [2] * 100, [10] * 200)
+    treatment = ([3] * 100 + [5] * 100, [10] * 200)
+    r = compare_ratios("ctr", control, treatment)
+    assert r.test == RATIO_TEST
+    assert r.control_rate == pytest.approx(0.2) and r.treatment_rate == pytest.approx(0.4)
+    assert r.significant and r.ci_low > 0
+
+
+def test_compare_ratios_counts_users_not_impressions() -> None:
+    """노출을 독립으로 세면 유의하게 나오는 차이도, 사용자 수가 적으면 유의하지 않다."""
+    rng_c = ([0, 30], [30, 30])  # 사용자 2명: 한 명은 전부 클릭, 한 명은 하나도 안 함
+    rng_t = ([30, 6], [30, 30])
+    ratio = compare_ratios("ctr", rng_c, rng_t)
+    naive = compare_proportions("ctr", 30, 60, 36, 60)
+    assert ratio.p_value > naive.p_value
+    assert not ratio.significant
+
+
+def test_compare_ratios_identical_and_bad_inputs() -> None:
+    same = ([1, 2, 3], [5, 5, 5])
+    assert compare_ratios("ctr", same, same).p_value == pytest.approx(1.0)
+    with pytest.raises(ValueError):
+        compare_ratios("ctr", ([1], [5]), same)  # 사용자 1명
+    with pytest.raises(ValueError):
+        compare_ratios("ctr", ([0, 0], [0, 0]), same)  # 노출 0
 
 
 def test_compare_proportions_rejects_bad_inputs() -> None:
@@ -217,10 +246,22 @@ def test_runner_aggregates_and_compares() -> None:
     assert cvr.control_rate == control.buyers / control.users
     assert cvr.significant
 
+    # 노출 CTR·CVR도 검정한다: 비율은 노출 단위 값과 같고 표본은 사용자다
+    ictr = next(c for c in report.comparisons if c.metric == "ctr")
+    assert ictr.test == RATIO_TEST
+    assert ictr.control_rate == pytest.approx(control.ctr)
+    assert ictr.treatment_rate == pytest.approx(treatment.ctr)
+    assert ictr.significant
+    assert any(c.metric == "cvr" for c in report.comparisons)
+
     text = format_report(report)
     assert "A/B 테스트 결과" in text and "p-value" in text and "CTR(사용자)" in text
+    assert "(참고)" in text  # 사용자 CTR은 참고 지표
     data = report.to_dict()
     assert data["experiment"] == "exp1"
+    assert data["primary_metrics"] == ["user_cvr", "ctr", "cvr"]
+    primary = {c["metric"]: c["primary"] for c in data["comparisons"]}  # type: ignore[union-attr]
+    assert primary == {"user_ctr": False, "user_cvr": True, "ctr": True, "cvr": True}
     assert {"user_ctr", "user_cvr", "viewers", "buyers"} <= set(data["arms"][0])  # type: ignore[index]
 
 
@@ -337,8 +378,11 @@ def test_runner_labels_comparisons_by_treatment_with_three_arms() -> None:
     }
     runner = ABRunner(arms, _LikedOnlySimulator(), experiment="exp3", n_items=4)
     report = runner.run([ABRequest(f"U{i:05d}", T0 + timedelta(hours=i)) for i in range(300)])
-    assert report.comparison_arms == ["t1", "t1", "t2", "t2"]
+    # treatment마다 사용자 CTR·CVR, 노출 CTR·CVR 4개
+    expected = ["t1"] * 4 + ["t2"] * 4
+    assert report.comparison_arms == expected
+    assert [c.metric for c in report.comparisons[:4]] == ["user_ctr", "user_cvr", "ctr", "cvr"]
     data = report.to_dict()
-    assert [c["treatment"] for c in data["comparisons"]] == ["t1", "t1", "t2", "t2"]  # type: ignore[index]
+    assert [c["treatment"] for c in data["comparisons"]] == expected  # type: ignore[index]
     text = format_report(report)
     assert "t1 vs control" in text and "t2 vs control" in text

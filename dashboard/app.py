@@ -344,31 +344,42 @@ else:
     columns = {
         "name": "전략",
         "users": "사용자",
-        "user_ctr": "CTR(사용자)",
         "user_cvr": "CVR(사용자)",
+        "ctr": "CTR(노출)",
+        "cvr": "CVR(노출)",
+        "user_ctr": "CTR(사용자, 참고)",
         "impressions": "노출",
         "views": "클릭",
         "purchases": "구매",
-        "ctr": "CTR(노출)",
-        "cvr": "CVR(노출)",
         "exploration_rate": "탐색 비율",
     }
     raw = pd.DataFrame(arms)
     df = raw[[c for c in columns if c in raw.columns]].rename(columns=columns)
-    rates = [c for c in ("CTR(사용자)", "CVR(사용자)", "CTR(노출)", "CVR(노출)") if c in df]
+    primary = [c for c in ("CVR(사용자)", "CTR(노출)", "CVR(노출)") if c in df]
+    rates = [*primary, *(["CTR(사용자, 참고)"] if "CTR(사용자, 참고)" in df else [])]
     st.dataframe(
         df.style.format({**{c: "{:.2%}" for c in rates}, "탐색 비율": "{:.1%}"}),
         hide_index=True,
         use_container_width=True,
     )
     st.plotly_chart(
-        px.bar(df, x="전략", y=rates, barmode="group"),
+        px.bar(df, x="전략", y=primary, barmode="group"),
         use_container_width=True,
+    )
+    st.caption(
+        "주 지표: 구매한 사용자 비율(CVR 사용자), 노출 대비 클릭·구매(CTR·CVR 노출). "
+        "사용자 CTR은 사용자당 노출이 많으면 거의 100%로 포화되어 참고로만 봅니다."
     )
 
     st.subheader("통계적 유의성")
-    st.caption("검정 단위는 사용자다: 클릭·구매한 사용자 / 배정된 사용자 (노출 단위는 참고용)")
-    for c in abtest_result.get("comparisons", []):
+    st.caption(
+        "표본은 사용자입니다. CVR(사용자)은 카이제곱, 노출 CTR·CVR은 사용자별로 묶어 "
+        "델타 방법 z 검정을 씁니다."
+    )
+    comparisons = sorted(
+        abtest_result.get("comparisons", []), key=lambda c: not c.get("primary", True)
+    )
+    for c in comparisons:
         sig = "✅ 유의함" if c["significant"] else "❌ 유의하지 않음"
         who = (
             f"{c['treatment']} vs {arms[0]['name']} · "
@@ -379,6 +390,7 @@ else:
             f"- {who}**{c['metric'].upper()}**: p-value `{c['p_value']:.4f}` "
             f"({c['test']}, {sig}), "
             f"CI [{c['ci_low']:+.2%}, {c['ci_high']:+.2%}], Lift {c['lift']:+.1%}"
+            + ("" if c.get("primary", True) else " (참고)")
         )
 
     if offline_online is not None:
@@ -392,8 +404,9 @@ else:
             "strategy": "전략",
             "offline/hitrate_at_50": "HitRate@50 (오프라인)",
             "offline/ndcg_at_50": "NDCG@50 (오프라인)",
-            "online/user_ctr": "CTR(사용자, 온라인)",
             "online/user_cvr": "CVR(사용자, 온라인)",
+            "online/ctr": "CTR(노출, 온라인)",
+            "online/cvr": "CVR(노출, 온라인)",
         }
         table = table[[c for c in show if c in table]].rename(columns=show)
         st.dataframe(
@@ -405,8 +418,8 @@ else:
         )
         for a in offline_online.get("agreement", []):
             if a["offline"] in ("hitrate_at_50", "ndcg_at_50") and a["online"] in (
-                "user_ctr",
                 "user_cvr",
+                "ctr",
             ):
                 tau = (
                     f", 순위 상관 τ {a['kendall_tau']:+.2f}"

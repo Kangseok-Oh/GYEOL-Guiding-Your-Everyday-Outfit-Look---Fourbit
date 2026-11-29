@@ -288,6 +288,7 @@ SAMPLE: dict[str, dict[str, Any]] = {
                 "ci_low": 0.0305,
                 "ci_high": 0.0695,
                 "significant": True,
+                "primary": False,
             },
             {
                 "metric": "user_cvr",
@@ -300,6 +301,7 @@ SAMPLE: dict[str, dict[str, Any]] = {
                 "ci_low": 0.0017,
                 "ci_high": 0.0163,
                 "significant": True,
+                "primary": True,
             },
         ],
     },
