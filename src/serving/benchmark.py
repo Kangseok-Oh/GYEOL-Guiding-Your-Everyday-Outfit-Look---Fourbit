@@ -11,6 +11,9 @@
 - feature_lookup: FeatureStore.get (이 프로세스에서 서버와 같은 Redis에 직접 조회)
 
 벤치마크 전용 사용자(COLD_USER, WARM_USER)에게 이벤트를 넣으므로 서버 상태가 조금 바뀐다.
+넣는 이벤트 시각은 서빙과 같은 로그 시계(지금과 이벤트 로그 마지막 이벤트 직후 중 이른 쪽)다.
+실제 시각을 쓰면 시뮬레이션 날짜의 실시간 로그 끝이 실제 날짜로 밀려, 서빙의 인기·신규 상품 기준,
+실시간 시뮬레이터 재시작 시각, CT 모니터 기준 시각이 모두 틀어진다.
 예산을 하나라도 넘으면 종료 코드 1을 돌려준다.
 """
 
@@ -32,13 +35,15 @@ from zoneinfo import ZoneInfo
 
 from PIL import Image
 
-from src.common.config import get_config
+from src.common.config import get_config, get_path
 from src.common.latency import LatencyReport, measure_latency, summarize_ms
 from src.common.log import setup_logging
 from src.common.settings import get_settings
 from src.contracts.features import FeatureStore
+from src.feature_store.event_log import read_events
 from src.feature_store.factory import build_feature_store
 from src.features.updater import HistoryFeatureUpdater
+from src.serving.event_view import log_clock
 
 logger = logging.getLogger(__name__)
 
@@ -85,12 +90,18 @@ def _sample_image_b64() -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def _prepare_warm_user(call: Call, min_events: int) -> None:
-    """WARM_USER에 view 이벤트를 넣어 cold start 기준(이력 min_events개)을 넘긴다."""
+def event_time(config: dict[str, Any], wall: datetime | None = None) -> datetime:
+    """벤치마크 이벤트 시각: 배치·실시간 이벤트 로그 기준 로그 시계 (로그가 없으면 실제 시각)."""
+    now = wall or datetime.now(KST)
+    events = read_events(get_path("events", config), get_path("live_events", config), ["timestamp"])
+    return log_clock(lambda: now, events)()
+
+
+def _prepare_warm_user(call: Call, min_events: int, at: datetime) -> None:
+    """WARM_USER에 at 시각의 view 이벤트를 넣어 cold start 기준(이력 min_events개)을 넘긴다."""
     recs = call("GET", f"/api/recommend?user_id={WARM_USER}&top_n={min_events}", None)
     pids = [r["product_id"] for r in recs["recommendations"]]
-    now = datetime.now(KST)
-    stamp = int(now.timestamp())
+    stamp = int(datetime.now(KST).timestamp())  # ID는 실행마다 달라야 하므로 실제 시각으로
     events = [
         {
             "event_id": f"E{stamp}{i:03d}",
@@ -98,7 +109,7 @@ def _prepare_warm_user(call: Call, min_events: int) -> None:
             "session_id": f"S{stamp}",
             "event_type": "view",
             "product_id": pids[i % len(pids)],
-            "timestamp": now.isoformat(),
+            "timestamp": at.isoformat(),
         }
         for i in range(min_events)
     ]
@@ -132,7 +143,11 @@ def run_benchmark(
         ),
         measure("recommend_cold", "recommend_api", lambda: recommend(COLD_USER)),
     ]
-    _prepare_warm_user(call, int(config["recommendation"]["reranking"]["cold_start_min_events"]))
+    _prepare_warm_user(
+        call,
+        int(config["recommendation"]["reranking"]["cold_start_min_events"]),
+        event_time(config),
+    )
     results.append(measure("recommend_warm", "recommend_api", lambda: recommend(WARM_USER)))
 
     stage_ms = [recommend(WARM_USER)["pipeline_latency"]["candidate_ms"]
