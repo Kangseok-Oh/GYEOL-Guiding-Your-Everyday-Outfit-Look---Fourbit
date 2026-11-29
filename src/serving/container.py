@@ -177,7 +177,7 @@ def build_services(
             params=PopularityParams.from_config(config),
             empty_log_fallback=stub_popular_items(catalog),
         ),
-        StubTwoTowerOnlyRecommender(generator, store, candidate_n),
+        StubTwoTowerOnlyRecommender(generator, store, candidate_n, event_log, catalog),
     ]
     services = Services(
         catalog=catalog,
