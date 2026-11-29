@@ -32,6 +32,7 @@ from src.contracts.recommendation import (
 from src.contracts.schemas import Event, EventType
 from src.contracts.search import SearchHit
 from src.serving.catalog import Catalog
+from src.serving.recommender import ColdStartSource, _scores_below
 
 RECENT_VIEWS_LIMIT = 20
 
@@ -146,10 +147,7 @@ class _BaselineStub:
     def __init__(self, feature_store: FeatureStore) -> None:
         self._store = feature_store
 
-    def _ranked(self, user_id: str) -> list[tuple[str, float]]:
-        raise NotImplementedError
-
-    def _reason(self) -> Reason:
+    def _ranked(self, features: OnlineUserFeatures) -> list[tuple[str, float, Reason]]:
         raise NotImplementedError
 
     def recommend(
@@ -160,40 +158,66 @@ class _BaselineStub:
         with_trace: bool = False,
     ) -> RecommendationResult:
         start = time.perf_counter()
-        session = self._store.get(user_id).session_state()
-        top = self._ranked(user_id)[:n]
+        features = self._store.get(user_id)
+        top = self._ranked(features)[:n]
         items = [
-            RecommendedItem(product_id=pid, score=s, reason=self._reason(), is_exploration=False)
-            for pid, s in top
+            RecommendedItem(product_id=pid, score=s, reason=reason, is_exploration=False)
+            for pid, s, reason in top
         ]
         elapsed = (time.perf_counter() - start) * 1000.0
         return RecommendationResult(
             user_id=user_id,
             strategy=self.name,
             items=items,
-            session=session,
+            session=features.session_state(),
             latency=StageLatency(candidate_ms=elapsed, total_ms=elapsed),
         )
 
 
 class StubTwoTowerOnlyRecommender(_BaselineStub):
-    """Two-Tower 단독 베이스라인 자리표시. 후보 생성 결과를 랭킹·재랭킹 없이 그대로 쓴다."""
+    """Two-Tower 단독 베이스라인 자리표시. 후보 생성 결과를 랭킹·재랭킹 없이 그대로 쓴다.
+
+    full_pipeline과 같은 기준(cold_start.is_cold)으로 신규 사용자는 후보 생성을 건너뛰고, 같은
+    인기·트렌딩 폴백 목록(cold_start.items)을 재랭킹 없이 준다. 후보가 없거나 모자란 사용자도
+    폴백을 뒤에 채운다. 빈 목록을 주면 A/B가 모델 차이가 아니라 목록 유무를 재게 된다
+    (decisions.md "two_tower_only 폴백").
+    """
 
     name = STRATEGY_TWO_TOWER_ONLY
 
     def __init__(
-        self, generator: CandidateGenerator, feature_store: FeatureStore, candidate_n: int
+        self,
+        generator: CandidateGenerator,
+        feature_store: FeatureStore,
+        candidate_n: int,
+        cold_start: ColdStartSource,
+        catalog: Catalog,
     ) -> None:
         super().__init__(feature_store)
         self._generator = generator
         self._candidate_n = candidate_n
+        self._cold_start = cold_start
+        self._catalog = catalog
 
-    def _ranked(self, user_id: str) -> list[tuple[str, float]]:
-        session = self._store.get(user_id).session_state()
-        return [
-            (c.product_id, c.score)
-            for c in self._generator.generate(user_id, self._candidate_n, session)
-        ]
-
-    def _reason(self) -> Reason:
-        return Reason.PERSONALIZED
+    def _ranked(self, features: OnlineUserFeatures) -> list[tuple[str, float, Reason]]:
+        ranked: list[tuple[str, float, Reason]] = []
+        if not self._cold_start.is_cold(features):
+            ranked = [
+                (c.product_id, c.score, Reason.PERSONALIZED)
+                for c in self._generator.generate(
+                    features.user_id, self._candidate_n, features.session_state()
+                )
+            ]
+        if len(ranked) >= self._candidate_n:
+            return ranked
+        taken = {pid for pid, _, _ in ranked}
+        extra = [
+            f for f in self._cold_start.items(features)
+            if f.product_id in self._catalog and f.product_id not in taken
+        ]  # fmt: skip
+        if ranked:
+            # 후보 뒤에 붙이므로 점수가 후보보다 낮아야 정렬이 유지된다
+            scores = _scores_below(min(s for _, s, _ in ranked), len(extra))
+        else:
+            scores = [f.score for f in extra]
+        return ranked + [(f.product_id, s, f.reason) for f, s in zip(extra, scores, strict=True)]
