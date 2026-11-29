@@ -195,7 +195,12 @@ printf 'v4\n' > models/deepfm/CURRENT
 printf 'v3\n' > models/session_gru/CURRENT
 ```
 
-- 발행은 서빙 검증을 통과했다는 뜻이지 성능이 좋아졌다는 뜻이 아니다. 재학습 버전은 기존 VALID·TEST 기간까지 학습하므로 그 구간으로는 비교할 수 없다. 재학습 구간 끝(cutoff) 이후에 쌓인 이벤트로 기존 버전과 같이 평가해 비교한다.
+- 발행은 서빙 검증을 통과했다는 뜻이지 성능이 좋아졌다는 뜻이 아니다. 재학습 버전은 기존 VALID·TEST 기간까지 학습하므로 그 구간으로는 비교할 수 없다. 재학습 구간 끝(cutoff) 이후에 쌓인 이벤트(실시간 시뮬레이터)로 기존 버전과 같이 평가해 비교한다.
+
+```bash
+uv run --env-file .env python -m src.pipeline.monitor.compare --result models/_retrain/results/<요청>.json
+# → docs/ct_comparison_<cutoff>.json · .md: 운영(CURRENT)·도전 버전의 HitRate·NDCG·Coverage와 사용자별 차이의 신뢰구간
+```
 - **A의 최종 TEST 평가가 끝나기 전에는 재학습 버전을 활성화하지 않는다.** TEST 기간 이벤트로 학습한 버전이다.
 - 쓰지 않기로 한 버전은 `models/<model>/v<N>` 디렉터리를 지우거나 `models/` 밖으로 옮긴다. 그래야 모니터가 활성화 대기를 풀고 다음 확인에서 다시 요청한다.
 - 되돌리려면 `CURRENT`를 이전 버전으로 다시 쓴다.
