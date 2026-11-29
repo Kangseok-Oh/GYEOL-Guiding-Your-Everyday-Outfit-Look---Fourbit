@@ -5,8 +5,9 @@
 오프라인: A의 오프라인 평가 보고서 (src/evaluation/offline.py, offline_evaluation_<split>.json)
 온라인: A/B 실험 보고서 (src/abtest/experiment.py, data/eval/abtest_report.json)
 
-두 보고서에 공통으로 있는 전략마다 오프라인 지표(HitRate·NDCG·Recall@K, Coverage)와 온라인 지표
-(사용자·노출 단위 CTR·CVR)를 나란히 놓고 다음을 본다.
+두 보고서에 공통으로 있는 전략마다 오프라인 지표(HitRate·NDCG·Recall@K, Coverage)와 온라인
+주 지표(사용자 CVR, 노출 CTR·CVR. src/abtest/stats.py PRIMARY_METRICS)를 나란히 놓고 다음을 본다.
+사용자 CTR은 포화되어 동점이 많아 순위 비교가 왜곡되므로 넣지 않는다.
 
 - 방향 일치: control(A/B의 첫 전략) 대비 개선 방향이 오프라인과 온라인에서 같은가
 - 순위 일치: 전략이 3개 이상이면 오프라인 지표 순위와 온라인 지표 순위의 Kendall τ
@@ -24,12 +25,13 @@ from typing import Any
 
 from scipy.stats import kendalltau
 
+from src.abtest.stats import PRIMARY_METRICS
 from src.common.config import get_config, get_path
 
 logger = logging.getLogger(__name__)
 
 OFFLINE_METRICS = ("hitrate_at_50", "ndcg_at_50", "recall_at_50", "coverage")
-ONLINE_METRICS = ("user_ctr", "user_cvr", "ctr", "cvr")
+ONLINE_METRICS = PRIMARY_METRICS
 OFFLINE_FILES = ("offline_evaluation_test.json", "offline_evaluation_valid.json")
 REPORT_FILE = "offline_online.json"
 
@@ -130,8 +132,9 @@ def compare(offline: Mapping[str, Any], online: Mapping[str, Any]) -> dict[str, 
         "strategies": strategies,
         "agreement": agreement,
         "significant_online": [
-            {k: c[k] for k in ("metric", "lift", "p_value", "significant") if k in c}
+            {k: c[k] for k in ("treatment", "metric", "lift", "p_value", "significant") if k in c}
             for c in online.get("comparisons", [])
+            if c.get("metric") in ONLINE_METRICS
         ],
         "notes": notes,
     }

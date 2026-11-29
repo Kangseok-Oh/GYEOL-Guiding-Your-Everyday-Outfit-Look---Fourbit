@@ -6,14 +6,22 @@
   사용자의 비율. **유의성 검정은 이 값으로 한다.** 버킷을 사용자 단위로 배정하므로
   독립인 관측 단위도 사용자다. 한 사용자의 노출 수십 건을 독립으로 세면 분산이 작게
   잡혀 p-value가 실제보다 작아진다 (decisions.md "A/B 검정 단위").
-- 노출 단위 (`ctr`, `cvr`): 스키마 주석의 CTR 정의(view / impression)와 같은 참고 지표.
+- 노출 단위 (`ctr`, `cvr`): 스키마 주석의 CTR 정의(view / impression).
   시뮬레이터 계약상 purchase는 노출된 상품에만 생기므로 purchase / impression으로 센다.
+  검정은 사용자를 표본으로 묶어 델타 방법으로 한다 (src/abtest/significance.py compare_ratios).
+
+주 지표는 PRIMARY_METRICS다. 사용자 CTR은 사용자당 노출이 많으면(예: 10개 × 3라운드)
+거의 모든 사용자가 한 번은 클릭해 100% 가까이 포화되므로 참고로만 보인다
+(decisions.md "A/B 주 지표").
 """
 
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from src.contracts.schemas import Event, EventType
+
+PRIMARY_METRICS = ("user_cvr", "ctr", "cvr")
+REFERENCE_METRICS = ("user_ctr",)
 
 
 @dataclass

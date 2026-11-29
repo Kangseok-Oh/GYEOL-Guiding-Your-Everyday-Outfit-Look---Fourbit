@@ -206,8 +206,8 @@ abtest:
   rounds: 3                    # 사용자당 요청 횟수
   interval_minutes: 60         # 라운드 간격 (시뮬레이션 시각)
   n_items: 10                  # 요청당 추천 수. 시뮬레이터 데이터 생성과 같은 10개 (decisions.md "A/B 추천 개수")
-  simulator: category_affinity # 임시 시뮬레이터. A 시뮬레이터가 들어오면 "모듈:함수"로 바꾼다
-  affinity_simulator:          # 임시 시뮬레이터 반응 확률 (src/abtest/simulator.py)
+  simulator: src.simulator.factory:build_for_abtest   # A 시뮬레이터 (배치 데이터와 item_appeal.sigma가 같아야 한다). category_affinity는 테스트용 임시 시뮬레이터
+  affinity_simulator:          # category_affinity 시뮬레이터 반응 확률 (src/abtest/simulator.py)
     base_ctr: 0.01             # 1위 상품, 관심 없는 중분류일 때 클릭 확률 (50개 목록에서 사용자 CTR이 포화되지 않게)
     position_decay: 0.1        # 순위가 내려갈수록 클릭 확률 감소
     affinity_boost: 4.0        # 관심도 1.0인 중분류는 클릭 확률 5배
