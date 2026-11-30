@@ -49,6 +49,10 @@ logger = logging.getLogger(__name__)
 
 KST = ZoneInfo("Asia/Seoul")
 QUERY = "검정 니트"
+# 사진 + 문구 검색은 문구에서 속성(색상·종류 등)을 읽으면 수정형 경로(문구 인코딩 없음)를 탄다.
+# QUERY는 색상·종류로 해석되므로, 일반 하이브리드(텍스트·이미지 둘 다 인코딩)는 속성이
+# 해석되지 않는 질의로 따로 잰다 (src/search/composed.py parse_modification)
+HYBRID_QUERY = "여름에 시원하게 입을 옷"
 COLD_USER = "U990001"  # 이벤트를 넣지 않는 사용자 → cold start 경로
 WARM_USER = "U990002"  # view 이벤트를 넣어 3-Stage 경로를 타게 하는 사용자
 
@@ -139,7 +143,14 @@ def run_benchmark(
         measure("search_text", "search_api", search({"query_text": QUERY})),
         measure("search_image", "search_api", search({"image_base64": image})),
         measure(
-            "search_hybrid", "search_api", search({"query_text": QUERY, "image_base64": image})
+            "search_hybrid",
+            "search_api",
+            search({"query_text": HYBRID_QUERY, "image_base64": image}),
+        ),
+        measure(
+            "search_hybrid_composed",
+            "search_api",
+            search({"query_text": QUERY, "image_base64": image}),
         ),
         measure("recommend_cold", "recommend_api", lambda: recommend(COLD_USER)),
     ]
