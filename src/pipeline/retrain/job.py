@@ -11,26 +11,35 @@ Per request:
  2. Training window = batch log + live log (read_events, the same reader as the trigger),
     events with timestamp < request.triggered_at only, de-duplicated by event_id, stable
     time order. Content fingerprint = sha256 over (event_id, timestamp).
- 3. Data preparation with Part A's scripts, unchanged, in a job-local config
+ 3. CT split (ct_split.py, decisions.md "CT 학습 구간"): NOT the offline 8:1:1 of the
+    whole window (that kept every new event out of training). Part A's 8:1:1 rule is
+    applied to the latest min(new logs, retrain_new_log_threshold) events since the
+    parents' data end; everything before train_end - all older history and most new
+    logs - is trained on, valid is a short later window for the one-time evaluation, the
+    test part is unused. The split files (train/valid/test.parquet, SplitMeta meta.json)
+    have build_splits' format; then Part A's scripts run unchanged in a job-local config
     (paths.events = the window, paths.splits_dir = the job's data dir):
-    scripts.build_splits (chronological 8:1:1 of the window, data.split),
     scripts.build_ranking_samples (DeepFM), scripts.generate_two_tower_data (Two-Tower).
-    Models train on the window's train part only, as the approved versions did; the
-    window's valid part is the trainers' one-time evaluation; its test part is unused.
+    Too few new logs fail the job; a model whose event types are missing from a part
+    (e.g. no purchase in valid) fails alone.
  4. Training with the existing trainers, unchanged, as subprocesses, with the recipe of
     the model's CURRENT version (epoch count, Two-Tower dim / aux weight, DeepFM item
     feature set) - no re-selection, no tuning:
       session_gru  src.recommendation.session.train final
       deepfm       src.recommendation.ranking.train_v3 final (item CTR snapshot recomputed
-                   from the window's train events, frozen at its train_end)
+                   from the CT train events, frozen at its train_end)
       two_tower    src.recommendation.candidate.train_v2_holdout full + package_v2
     Output goes to a staging models dir; version = 1 + the highest existing version
     (never reuses a number, never overwrites).
- 5. meta.json gets parent_version and params.retrain (request, cutoff, data fingerprint,
-    split, source commit, config sha256, recipe). Then every staged version is loaded
-    through Part D's ModelSet with the production loaders (other models at their CURRENT
-    version) and an end-to-end recommendation is run; only versions that pass are moved
-    (os.replace) into models/<model>/v<N>. Checksums go to the result file.
+ 5. meta.json gets parent_version and params.retrain (request, request_cutoff,
+    train_data_end, valid_data_end, observed_watermark, data fingerprint, split, source
+    commit, config sha256, recipe). params.retrain.cutoff - the data end D's trigger
+    counts new logs from and D's comparison uses as as_of - is train_data_end: events in
+    the untrained valid / test tail stay new logs for the next round. Then every staged
+    version is loaded through Part D's ModelSet with the production loaders (other
+    models at their CURRENT version) and an end-to-end recommendation is run; only
+    versions that pass are moved (os.replace) into models/<model>/v<N>. Checksums go
+    to the result file.
  6. A failing model is not published and does not stop the others; CURRENT is untouched.
 
 Which models: the ones listed in the request (D's trigger lists every model with a
@@ -83,7 +92,7 @@ JobStatus = Literal["succeeded", "partial", "failed", "skipped"]
 QUALITY_NOTE = (
     "Published means the version passed integrity, production-loader (ModelSet) and "
     "end-to-end serving checks. It is NOT evidence of better recommendation quality: "
-    "meta.metrics come from the training window's own valid slice and are not compared "
+    "meta.metrics come from the CT split's short valid window and are not compared "
     "with the CURRENT version. Activation is D's decision."
 )
 ACTIVATION_NOTE = (
@@ -121,7 +130,7 @@ class JobResult:
     smoke_test: bool = False  # epochs overridden: never a release candidate
     validated_combination: dict[str, int | None] = field(default_factory=dict)
     notes: list[str] = field(default_factory=lambda: [QUALITY_NOTE, ACTIVATION_NOTE])
-    cutoff: str | None = None
+    cutoff: str | None = None  # the request's cutoff (triggered_at); data ends: data.ct_split
     data: dict[str, Any] = field(default_factory=dict)
     models: list[ModelOutcome] = field(default_factory=list)
     started_at: str = ""
@@ -354,7 +363,23 @@ class RetrainJob:
                 raise ValueError(
                     "No events after the CURRENT versions' data; nothing new to learn from."
                 )
-            data_dir, config_path = self._prepare(work, window, list(parents))
+            # Host-only import: scripts/ is not in the Docker image that runs D's monitor
+            # (which imports this module for RESULT_DIR).
+            from src.pipeline.retrain.ct_split import ct_split, missing_events, write_split
+
+            threshold = int(self.config["continuous_training"]["retrain_new_log_threshold"])
+            since = datetime.fromisoformat(result.data["parent_data_end"])
+            split = ct_split(window, since, threshold, self.config)
+            result.data["ct_split"] = split.describe(request.triggered_at, threshold)
+            for model, reason in missing_events(split, list(parents)).items():
+                result.models.append(ModelOutcome(model, "failed", parents[model].meta.version,
+                                                  reason=reason))  # fmt: skip
+                del parents[model]
+            if not parents:
+                raise ValueError("no model has the data it needs in the CT split")
+            data_dir = work / "data"
+            write_split(split, data_dir, int(self.config["seed"]))
+            config_path = self._prepare(work, window, data_dir, list(parents))
             result.data["split"] = json.loads((data_dir / "meta.json").read_text("utf-8"))
         except Exception as error:  # noqa: BLE001 - recorded in the result, CURRENT untouched
             logger.exception("[CT Job] %s: data preparation failed", name)
@@ -402,7 +427,10 @@ class RetrainJob:
         parents: Mapping[ModelName, CurrentVersion],
         request: RetrainRequest,
     ) -> dict[str, Any]:
-        since = min(p.meta.data.valid_end for p in parents.values())
+        # Same data-end rule as D's trigger counts new logs with (lazy: trigger imports us).
+        from src.pipeline.monitor.trigger import data_end
+
+        since = min(data_end(p.meta) for p in parents.values())
         return {
             "n_events": len(window),
             "first_event": str(window["timestamp"].min()) if len(window) else None,
@@ -415,10 +443,9 @@ class RetrainJob:
         }
 
     def _prepare(
-        self, work: Path, window: pd.DataFrame, models: Sequence[ModelName]
-    ) -> tuple[Path, Path]:
-        data_dir = work / "data"
-        data_dir.mkdir(parents=True)
+        self, work: Path, window: pd.DataFrame, data_dir: Path, models: Sequence[ModelName]
+    ) -> Path:
+        """Job-local config + Part A's sample builders on the CT split already in data_dir."""
         window_path = work / "window_events.parquet"
         window.to_parquet(window_path, index=False)
         cfg = json.loads(json.dumps(self.config, default=str))
@@ -434,14 +461,13 @@ class RetrainJob:
         config_path = work / "config.yaml"
         config_path.write_text(yaml.safe_dump(cfg, allow_unicode=True), encoding="utf-8")
         logs = work / "logs"
-        self._run(["scripts.build_splits"], config_path, logs / "build_splits.log")
         if "deepfm" in models:
             self._run(["scripts.build_ranking_samples"], config_path, logs / "ranking.log")
         if "two_tower" in models:
             self._run(["scripts.generate_two_tower_data"], config_path, logs / "two_tower.log")
         for key in ("products", "users"):
             shutil.copyfile(get_path(key, self.config), data_dir / f"{key}.parquet")
-        return data_dir, config_path
+        return config_path
 
     def _epochs(self, model: ModelName, parent: CurrentVersion) -> int:
         if model in self.options.epochs:
@@ -560,11 +586,26 @@ class RetrainJob:
         meta = ModelMeta.model_validate_json((version_dir / META_FILE).read_text("utf-8"))
         cfg_path = get_path("models_dir", self.config)  # resolved for reproducibility notes
         params = dict(meta.params)
+        ct = data["ct_split"]
+        if pd.Timestamp(meta.data.train_end) != pd.Timestamp(ct["train_data_end"]):
+            raise RuntimeError(
+                f"trainer recorded train_end {meta.data.train_end}, CT split {ct['train_data_end']}"
+            )
         params["retrain"] = {
             "request": name,
             "reason": request.reason,
             "triggered_at": str(request.triggered_at),
-            "cutoff": str(request.triggered_at),
+            "request_cutoff": ct["request_cutoff"],  # window = events before this
+            # Data end for D's trigger (new logs counted from here) and comparison (as_of):
+            # the actual training data end, NOT the request time, so the untrained valid /
+            # test tail is counted again (decisions.md "CT 학습 구간").
+            "cutoff": ct["train_data_end"],
+            "train_data_end": ct["train_data_end"],
+            "valid_data_end": ct["valid_data_end"],
+            "observed_watermark": ct["observed_watermark"],
+            "split_policy": ct["policy"],
+            "new_events_trained": ct["new_events"]["train"],
+            "new_events_untrained": ct["new_events_untrained"],
             "data_fingerprint_sha256": data["fingerprint_sha256"],
             "window_events": data["n_events"],
             "new_events_since_parent": data["new_events_since_parent"],
@@ -577,8 +618,9 @@ class RetrainJob:
                 json.dumps(self.config, sort_keys=True, default=str).encode()
             ).hexdigest(),
             "models_dir": str(cfg_path),
-            "data_preparation": "scripts.build_splits / build_ranking_samples / "
-            "generate_two_tower_data (Part A, unchanged)",
+            "data_preparation": "ct_split (build_splits.chronological_boundaries on the "
+            "latest new logs) + scripts.build_ranking_samples / generate_two_tower_data "
+            "(Part A, unchanged)",
         }
         stamped = meta.model_copy(update={"params": params, "parent_version": parent.meta.version})
         _atomic_write(version_dir / META_FILE, stamped.model_dump_json(indent=2))
