@@ -514,3 +514,73 @@ def test_ct_parent_new_logs_start_at_its_recorded_cutoff(env: dict[str, Any]) ->
     assert result.status == "succeeded"
     assert result.data["new_events_since_parent"] == 31 + 5
     assert result.data["ct_split"]["new_events"] == {"train": 28, "valid": 4, "test": 4}
+
+
+def _append_live(env: dict[str, Any], events: pd.DataFrame) -> None:
+    with Path(env["config"]["paths"]["live_events"]).open("a", encoding="utf-8") as f:
+        for r in events.to_dict("records"):
+            f.write(json.dumps({**r, "timestamp": r["timestamp"].isoformat(), "position": None}))
+            f.write("\n")
+
+
+def _activate(env: dict[str, Any], versions: dict[str, int]) -> None:
+    for model, version in versions.items():
+        (env["models"] / model / CURRENT_FILE).write_text(f"v{version}\n", encoding="utf-8")
+
+
+def test_second_cycle_trains_the_held_back_tail(env: dict[str, Any]) -> None:
+    first = RetrainJob(env["config"], JobOptions(), run=FakeSteps()).run_request(env["request"])
+    end1 = pd.Timestamp(first.data["ct_split"]["train_data_end"])
+    window1 = training_window(env["config"], CUTOFF)
+    held_back = set(window1.loc[window1["timestamp"] >= end1, "event_id"])
+    assert len(held_back) == 9
+    _activate(env, {"two_tower": 7, "deepfm": 6, "session_gru": 3})
+    _append_live(env, _events(20, CUTOFF + timedelta(hours=5), 5))
+    cutoff2 = CUTOFF + timedelta(days=2)
+    request = RetrainRequest(
+        models=["two_tower", "deepfm", "session_gru"], reason="new_logs", triggered_at=cutoff2
+    )
+    path = env["models"] / RETRAIN_REQUEST_DIR / "20191102T000000000000.json"
+    path.write_text(request.model_dump_json(), encoding="utf-8")
+    second = RetrainJob(env["config"], JobOptions(keep_work=True), run=FakeSteps()).run_request(
+        path
+    )
+    assert second.status == "succeeded"
+    assert pd.Timestamp(second.data["parent_data_end"]) == end1  # parents' cutoff = train_end
+    assert second.data["new_events_since_parent"] == 9 + 3 + 20
+    train = pd.read_parquet(env["models"] / "_retrain/work" / path.stem / "data/train.parquet")
+    assert held_back <= set(train["event_id"])  # the first cycle's tail is trained now
+    end2 = pd.Timestamp(second.data["ct_split"]["train_data_end"])
+    assert end1 < end2 < cutoff2 and train["timestamp"].max() < end2
+    assert {m.model: m.version for m in second.models} == {
+        "two_tower": 8,
+        "deepfm": 7,
+        "session_gru": 4,
+    }
+    assert _new_meta(env, "deepfm", 7).parent_version == 6
+
+
+def test_failed_model_keeps_its_data_end(env: dict[str, Any]) -> None:
+    from src.pipeline.monitor.trigger import RetrainTrigger, data_end
+
+    result = RetrainJob(env["config"], JobOptions(), run=FakeSteps(fail=["deepfm"])).run_request(
+        env["request"]
+    )
+    assert result.status == "partial"
+    assert not (env["models"] / "deepfm" / "v6").exists()
+    _activate(env, result.validated_combination or {"two_tower": 7, "session_gru": 3})
+    deepfm = ModelMeta.model_validate_json(
+        (env["models"] / "deepfm" / "v3" / META_FILE).read_text(encoding="utf-8")
+    )
+    assert data_end(deepfm) == T0  # failed model: CURRENT and its data end unchanged
+    paths = env["config"]["paths"]
+    report = RetrainTrigger(
+        models_dir=env["models"],
+        events_path=Path(paths["events"]),
+        live_events_path=Path(paths["live_events"]),
+        new_log_threshold=THRESHOLD,
+        metric_thresholds={},
+    ).check(CUTOFF + timedelta(hours=5))
+    # deepfm still counts every event since T0 (40 + 5 + 1 duplicate + 3 later); the
+    # published models count only their untrained tail + later events
+    assert report.new_log_counts == {"two_tower": 13, "deepfm": 49, "session_gru": 13}

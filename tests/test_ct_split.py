@@ -149,3 +149,21 @@ def test_monitor_imports_do_not_need_scripts() -> None:
         "assert not any(m == 'scripts' or m.startswith('scripts.') for m in sys.modules)"
     )
     subprocess.run([sys.executable, "-c", code], check=True, cwd=Path(__file__).parents[1])
+
+
+def test_train_end_ties_are_counted_as_new_by_the_trigger() -> None:
+    """CT train is `< train_end`; D counts new logs with `>= cutoff` (= train_end)."""
+    from src.pipeline.monitor.trigger import count_new_logs
+
+    window = _window(1000, seed=5)
+    since = window["timestamp"].iloc[500]
+    first = ct_split(window, since, threshold=1000, config=CONFIG)
+    tied = window.copy()  # several events exactly at train_end, before and after its index
+    at = int((window["timestamp"] < first.train_end).sum())
+    tied.loc[at - 3 : at + 3, "timestamp"] = first.train_end
+    split = ct_split(tied, since, threshold=1000, config=CONFIG)
+    assert split.train_end == first.train_end
+    assert (split.parts["train"]["timestamp"] < split.train_end).all()
+    assert (split.parts["valid"]["timestamp"] == split.train_end).sum() == 7
+    untrained = len(split.parts["valid"]) + len(split.parts["test"])
+    assert count_new_logs(tied["timestamp"], split.train_end.to_pydatetime()) == untrained
