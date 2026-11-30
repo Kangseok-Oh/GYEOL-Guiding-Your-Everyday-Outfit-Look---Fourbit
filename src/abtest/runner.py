@@ -9,8 +9,9 @@
   메모리 스토어와 같은 인스턴스라 Redis·실시간 로그(data/live)는 건드리지 않는다.
 - advance를 넘기면 요청마다 시뮬레이션 시각(req.now)으로 러너 시계를 옮긴다. 시계는 앞으로만
   가므로 요청은 시각순으로 처리한다. as_of(leakage 기준)는 recommend()에 넘기지 않는다.
-- 유의성 검정은 사용자 단위(클릭·구매한 사용자 / 배정된 사용자)로 한다. 버킷 배정 단위가
-  사용자라서 독립인 관측도 사용자다 (src/abtest/stats.py, decisions.md "A/B 검정 단위").
+- 유의성 검정의 표본은 사용자다. 버킷 배정 단위가 사용자라서 독립인 관측도 사용자다.
+  사용자 CVR·CTR은 2x2 검정, 노출 CTR·CVR은 사용자별로 묶은 비율의 델타 방법 z 검정이다
+  (src/abtest/stats.py, decisions.md "A/B 검정 단위", "A/B 주 지표").
 
 - 전략은 이름으로 받는다 (계약 src/contracts/pipeline.py의 STRATEGY_*와 같은 이름).
   첫 번째 전략이 control, 나머지가 treatment다.
@@ -28,8 +29,8 @@ from typing import NamedTuple
 from pydantic import AwareDatetime
 
 from src.abtest.buckets import assign_arm
-from src.abtest.significance import ProportionTest, compare_proportions
-from src.abtest.stats import ArmResult, add_events
+from src.abtest.significance import ProportionTest, compare_proportions, compare_ratios
+from src.abtest.stats import PRIMARY_METRICS, ArmResult, add_events
 from src.common.config import get_config
 from src.contracts.features import FeatureStore
 from src.contracts.pipeline import FeedbackSink, Recommender
@@ -70,6 +71,7 @@ class ABReport:
             "n_items": self.n_items,
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "ended_at": self.ended_at.isoformat() if self.ended_at else None,
+            "primary_metrics": list(PRIMARY_METRICS),
             "arms": [
                 {
                     "name": a.name,
@@ -101,6 +103,7 @@ class ABReport:
                     "ci_low": c.ci_low,
                     "ci_high": c.ci_high,
                     "significant": c.significant,
+                    "primary": c.metric in PRIMARY_METRICS,
                 }
                 for c, arm in zip(self.comparisons, self._comparison_arm_names(), strict=True)
             ],
@@ -153,6 +156,8 @@ class ABRunner:
         users: dict[str, set[str]] = {name: set() for name in self._arms}
         viewers: dict[str, set[str]] = {name: set() for name in self._arms}
         buyers: dict[str, set[str]] = {name: set() for name in self._arms}
+        # 사용자별 [노출, 클릭, 구매] (노출 단위 지표를 사용자 표본으로 검정하는 데 쓴다)
+        per_user: dict[str, dict[str, list[int]]] = {name: {} for name in self._arms}
         started = min(r.now for r in requests)
         ended = max(r.now for r in requests)
 
@@ -175,10 +180,15 @@ class ABRunner:
             s.exploration_items += sum(1 for item in rec.items if item.is_exploration)
             users[arm].add(req.user_id)
             add_events(s, events)
+            counts = per_user[arm].setdefault(req.user_id, [0, 0, 0])
             for event in events:
-                if event.event_type is EventType.VIEW:
+                if event.event_type is EventType.IMPRESSION:
+                    counts[0] += 1
+                elif event.event_type is EventType.VIEW:
+                    counts[1] += 1
                     viewers[arm].add(req.user_id)
                 elif event.event_type is EventType.PURCHASE:
+                    counts[2] += 1
                     buyers[arm].add(req.user_id)
             logger.debug("A/B %s: %s -> %s (%d events)", req.user_id, arm, len(ids), len(events))
 
@@ -209,6 +219,19 @@ class ABRunner:
                             confidence=self._confidence,
                         )
                     )
+            c_rows = list(per_user[self._arms[0]].values())
+            t_rows = list(per_user[name].values())
+            for metric, col in (("ctr", 1), ("cvr", 2)):
+                if _ratio_testable(c_rows) and _ratio_testable(t_rows):
+                    comparison_arms.append(name)
+                    comparisons.append(
+                        compare_ratios(
+                            metric,
+                            ([r[col] for r in c_rows], [r[0] for r in c_rows]),
+                            ([r[col] for r in t_rows], [r[0] for r in t_rows]),
+                            confidence=self._confidence,
+                        )
+                    )
         return ABReport(
             experiment=self._experiment,
             n_items=self._n_items,
@@ -218,6 +241,10 @@ class ABRunner:
             started_at=started,
             ended_at=ended,
         )
+
+
+def _ratio_testable(rows: Sequence[list[int]]) -> bool:
+    return len(rows) >= 2 and sum(r[0] for r in rows) > 0
 
 
 def format_report(report: ABReport) -> str:
@@ -234,10 +261,10 @@ def format_report(report: ABReport) -> str:
         "-" * 48,
     ]
     rows = (
-        ("CTR(사용자)", "user_ctr"),
         ("CVR(사용자)", "user_cvr"),
         ("CTR(노출)", "ctr"),
         ("CVR(노출)", "cvr"),
+        ("CTR(사용자)*", "user_ctr"),
         ("MAB Explor.", "exploration_rate"),
     )
     for label, getter in rows:
@@ -247,13 +274,21 @@ def format_report(report: ABReport) -> str:
             lift = None  # treatment가 여럿이면 아래 유의성 줄에 전략별로 쓴다
         row += f"{lift.lift:>+9.0%}" if lift else f"{'-':>10}"
         lines.append(row)
-    lines += ["", "통계적 유의성 (사용자 단위, 클릭·구매한 사용자 / 배정된 사용자):"]
-    for c, arm in zip(report.comparisons, report._comparison_arm_names(), strict=True):
+    lines += [
+        "* 사용자 CTR은 사용자당 노출이 많으면 포화되어 참고로만 본다.",
+        "",
+        "통계적 유의성 (표본은 사용자. 노출 CTR·CVR은 사용자별로 묶은 델타 방법):",
+    ]
+    pairs = zip(report.comparisons, report._comparison_arm_names(), strict=True)
+    # 주 지표 먼저, 참고 지표(사용자 CTR)는 뒤에
+    ordered = sorted(pairs, key=lambda p: p[0].metric not in PRIMARY_METRICS)
+    for c, arm in ordered:
         sig = "유의함" if c.significant else "유의하지 않음"
         who = f"{arm} vs {report.control.name} " if len(report.arms) > 2 else ""
         lines.append(
             f"  - {who}{c.metric.upper()}: p-value {c.p_value:.4f} "
             f"({c.test}, {sig}), {c.confidence:.0%} CI "
             f"[{c.ci_low:+.2%}, {c.ci_high:+.2%}], Lift {c.lift:+.1%}"
+            + ("" if c.metric in PRIMARY_METRICS else " (참고)")
         )
     return "\n".join(lines)

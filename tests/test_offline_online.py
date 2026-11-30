@@ -64,7 +64,7 @@ def test_disagreeing_direction_is_counted() -> None:
     pair = next(
         a
         for a in compare(off, on)["agreement"]
-        if a["offline"] == "coverage" and a["online"] == "user_ctr"
+        if a["offline"] == "coverage" and a["online"] == "user_cvr"
     )
     assert pair["direction_agree"] == 0
 
@@ -92,3 +92,11 @@ def test_find_offline_report_prefers_first_existing(tmp_path: Path) -> None:
     assert find_offline_report([a, b]) == b
     a.write_text("{}")
     assert find_offline_report([a, b]) == a
+
+
+def test_saturated_user_ctr_is_not_compared() -> None:
+    off = _offline(popular={"hitrate_at_50": 0.04}, full_pipeline={"hitrate_at_50": 0.2})
+    on = _online(("popular", 0.99, 0.2), ("full_pipeline", 1.0, 0.5))
+    r = compare(off, on)
+    assert all(a["online"] != "user_ctr" for a in r["agreement"])
+    assert all("online/user_ctr" not in row for row in r["strategies"])

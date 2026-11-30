@@ -288,6 +288,7 @@ SAMPLE: dict[str, dict[str, Any]] = {
                 "ci_low": 0.0305,
                 "ci_high": 0.0695,
                 "significant": True,
+                "primary": False,
             },
             {
                 "metric": "user_cvr",
@@ -300,6 +301,7 @@ SAMPLE: dict[str, dict[str, Any]] = {
                 "ci_low": 0.0017,
                 "ci_high": 0.0163,
                 "significant": True,
+                "primary": True,
             },
         ],
     },
@@ -320,6 +322,33 @@ def reports_dir() -> Path:
     """오프라인 평가 보고서 디렉터리. GYEOL_REPORTS_DIR > <repo>/docs (paths.reports_dir)."""
     override = os.environ.get("GYEOL_REPORTS_DIR")
     return Path(override) if override else _PROJECT_ROOT / "docs"
+
+
+LATENCY_FILE = "latency.json"  # src.serving.benchmark 결과 (D, docker compose에서 잰 API 응답 시간)
+SEARCH_LATENCY_NAMES = ("search_text", "search_image", "search_hybrid")
+
+
+def load_search_api_latency() -> dict[str, Any] | None:
+    """보고서 디렉터리의 API 응답 시간 측정에서 검색 항목만 꺼낸다. 없으면 None.
+
+    {"p95_ms": 세 종류 중 최댓값, "by_type": {이름: p95}, "measured_at": ..., "cpu_count": ...}
+    """
+    data = _read_dict(reports_dir() / LATENCY_FILE)
+    if data is None:
+        return None
+    rows = {
+        r["name"]: float(r["p95_ms"])
+        for r in data.get("results", [])
+        if r.get("name") in SEARCH_LATENCY_NAMES and r.get("p95_ms") is not None
+    }
+    if not rows:
+        return None
+    return {
+        "p95_ms": max(rows.values()),
+        "by_type": rows,
+        "measured_at": data.get("measured_at"),
+        "cpu_count": (data.get("hardware") or {}).get("cpu_count"),
+    }
 
 
 def recommend_candidates() -> list[Path]:

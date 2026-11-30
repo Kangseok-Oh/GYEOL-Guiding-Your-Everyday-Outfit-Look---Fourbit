@@ -6,6 +6,7 @@ from dashboard.data import (
     api_search,
     eval_dir,
     load_result,
+    load_search_api_latency,
     product_image_file,
     reports_dir,
 )
@@ -149,3 +150,28 @@ def test_api_search_reports_unreachable_api(monkeypatch) -> None:
     monkeypatch.setenv("GYEOL_API_URL", "http://127.0.0.1:9")
     response, error = api_search("빨간색으로", None, timeout=1.0)
     assert response is None and error is not None and "127.0.0.1:9" in error
+
+
+def test_search_api_latency_reads_benchmark(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GYEOL_REPORTS_DIR", str(tmp_path))
+    assert load_search_api_latency() is None  # 측정 파일이 없으면 None
+    (tmp_path / "latency.json").write_text(
+        json.dumps(
+            {
+                "measured_at": "2026-11-29T12:30:00+09:00",
+                "hardware": {"cpu_count": 16},
+                "results": [
+                    {"name": "search_text", "p95_ms": 79.1},
+                    {"name": "search_image", "p95_ms": 124.7},
+                    {"name": "search_hybrid", "p95_ms": 123.0},
+                    {"name": "recommend_warm", "p95_ms": 9.8},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    lat = load_search_api_latency()
+    assert lat is not None
+    assert lat["p95_ms"] == 124.7  # 검색 세 종류 중 최댓값, 추천은 빼고
+    assert set(lat["by_type"]) == {"search_text", "search_image", "search_hybrid"}
+    assert lat["cpu_count"] == 16
