@@ -55,7 +55,8 @@ def test_run_benchmark_covers_all_budgets(client: TestClient) -> None:
     results = run_benchmark(call, store, _small_config())
 
     assert [m.name for m in results] == [
-        "search_text", "search_image", "search_hybrid", "recommend_cold", "recommend_warm",
+        "search_text", "search_image", "search_hybrid", "search_hybrid_composed",
+        "recommend_cold", "recommend_warm",
         "candidate_generation", "feature_lookup",
     ]  # fmt: skip
     assert {m.budget_key for m in results} == set(get_config()["latency"]["budgets_ms"])
@@ -66,7 +67,7 @@ def test_run_benchmark_covers_all_budgets(client: TestClient) -> None:
 
     report = to_json(results, "testclient", "memory")
     assert report["hardware"]["cpu_count"]
-    assert len(report["results"]) == 7
+    assert len(report["results"]) == 8
     assert {"p95_ms", "budget_ms", "ok"} <= set(report["results"][0])
     json.dumps(report)  # 파일로 저장할 수 있어야 한다
 
@@ -124,3 +125,14 @@ def test_event_time_follows_log_clock(tmp_path: Path) -> None:
         }  # fmt: skip
     ).to_parquet(config["paths"]["events"])
     assert event_time(config, wall) == last + timedelta(microseconds=1)
+
+
+def test_hybrid_queries_take_general_and_composed_paths() -> None:
+    from src.search.composed import Vocabulary, parse_modification
+    from src.serving.benchmark import HYBRID_QUERY, QUERY
+
+    vocab = Vocabulary.from_catalog(["검은색", "흰색"], ["스웨터", "티셔츠"])
+    # 일반 하이브리드: 속성이 해석되지 않아 텍스트·이미지를 둘 다 인코딩한다
+    assert parse_modification(HYBRID_QUERY, vocab) == {}
+    # 수정형: 색상·종류로 해석된다
+    assert parse_modification(QUERY, vocab) == {"color": "검은색", "category": "스웨터"}
