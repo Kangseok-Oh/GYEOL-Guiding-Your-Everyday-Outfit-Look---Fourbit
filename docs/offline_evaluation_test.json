@@ -1,0 +1,124 @@
+{
+  "split": "test",
+  "as_of": "2019-10-23T22:14:22+09:00",
+  "n_users": 1139,
+  "n_warm": 896,
+  "n_items": 95469,
+  "candidate_k": 300,
+  "recommend_k": 50,
+  "model_versions": {
+    "session_gru": 2,
+    "two_tower": 6,
+    "deepfm": 3
+  },
+  "stub_models": [],
+  "targets": [
+    {
+      "metric": "recall_at_300",
+      "population": "warm 896명 (Two-Tower 후보)",
+      "value": 0.34616521688967855,
+      "target": 0.3,
+      "verdict": "달성"
+    },
+    {
+      "metric": "ranking_auc",
+      "population": "노출 60,286건 (clicked)",
+      "value": 0.7285436962671121,
+      "target": 0.7,
+      "verdict": "달성"
+    },
+    {
+      "metric": "hitrate_at_50",
+      "population": "전체 1,139명",
+      "value": 0.2414398595258999,
+      "target": 0.2,
+      "verdict": "달성"
+    },
+    {
+      "metric": "ndcg_at_50",
+      "population": "전체 1,139명",
+      "value": 0.05268413993480486,
+      "target": 0.08,
+      "verdict": "미달"
+    },
+    {
+      "metric": "coverage",
+      "population": "전체 1,139명",
+      "value": 0.2106233437031916,
+      "target": 0.2,
+      "verdict": "달성"
+    }
+  ],
+  "strategies": {
+    "popular": {
+      "hitrate_at_50": 0.06233538191395961,
+      "ndcg_at_50": 0.011866982837914066,
+      "coverage": 0.0005237302160910871,
+      "recall_at_50": 0.02885350320311736,
+      "ms_per_user": 0.5047955320459453
+    },
+    "two_tower_only": {
+      "hitrate_at_50": 0.2467076382791923,
+      "ndcg_at_50": 0.05899045332748215,
+      "coverage": 0.13351978129026176,
+      "recall_at_50": 0.13667998890999486,
+      "ms_per_user": 14.66292863915721
+    },
+    "full_pipeline": {
+      "hitrate_at_50": 0.2414398595258999,
+      "ndcg_at_50": 0.05268413993480486,
+      "coverage": 0.2106233437031916,
+      "recall_at_50": 0.11195218438533143,
+      "ms_per_user": 55.402292331870065
+    }
+  },
+  "improvement": {
+    "popular": {
+      "hitrate_at_50": 2.8732394366197185,
+      "ndcg_at_50": 3.439556427644205,
+      "coverage": 401.16,
+      "recall_at_50": 2.8800205159571757
+    },
+    "two_tower_only": {
+      "hitrate_at_50": -0.02135231316725983,
+      "ndcg_at_50": -0.10690396559029891,
+      "coverage": 0.5774692084412019,
+      "recall_at_50": -0.18091751924963162
+    }
+  },
+  "segments": {
+    "warm": {
+      "n": 896,
+      "hitrate_at_50": 0.28794642857142855,
+      "ndcg_at_50": 0.06304595676844227
+    },
+    "cold": {
+      "n": 243,
+      "hitrate_at_50": 0.06995884773662552,
+      "ndcg_at_50": 0.014477605437113027
+    }
+  },
+  "stage": {
+    "recall_users": 896,
+    "empty_candidate_users": 0,
+    "auc_impressions": 60286
+  },
+  "latency": [
+    {
+      "name": "recommend_cold",
+      "p95_ms": 3.6846931500022606,
+      "budget_ms": 200.0,
+      "ok": true,
+      "measured_at": "2026-11-30T09:41:44.389271+09:00"
+    },
+    {
+      "name": "recommend_warm",
+      "p95_ms": 8.010733750001009,
+      "budget_ms": 200.0,
+      "ok": true
+    }
+  ],
+  "offline_latency_p95_ms": 73.39778720024697,
+  "warnings": [],
+  "elapsed_seconds": 112.4
+}
