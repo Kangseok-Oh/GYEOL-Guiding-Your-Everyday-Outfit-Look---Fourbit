@@ -1,0 +1,48 @@
+{
+  "as_of": "2019-10-31T20:37:10+09:00",
+  "until": "2019-10-31T23:44:00+09:00",
+  "window_events": 2007,
+  "window_last_event": "2019-10-31 23:43:59+09:00",
+  "n_users": 38,
+  "confidence_level": 0.95,
+  "champion": {
+    "versions": {
+      "two_tower": 6,
+      "deepfm": 3,
+      "session_gru": 2
+    },
+    "metrics": {
+      "hitrate_at_50": 0.15789473684210525,
+      "ndcg_at_50": 0.03785082317557834,
+      "coverage": 0.017412338779468038,
+      "recall_at_50": 0.05131578947368421
+    }
+  },
+  "challenger": {
+    "versions": {
+      "two_tower": 7,
+      "deepfm": 4,
+      "session_gru": 3
+    },
+    "metrics": {
+      "hitrate_at_50": 0.23684210526315788,
+      "ndcg_at_50": 0.054400767208171955,
+      "coverage": 0.017516604281141497,
+      "recall_at_50": 0.12543859649122807
+    }
+  },
+  "paired_diff": {
+    "hitrate_at_50": {
+      "mean": 0.07894736842105263,
+      "low": -0.03513089982797367,
+      "high": 0.19302563667007894,
+      "verdict": "no_difference"
+    },
+    "ndcg_at_50": {
+      "mean": 0.01654994403259362,
+      "low": -0.003508725211405342,
+      "high": 0.03660861327659258,
+      "verdict": "no_difference"
+    }
+  }
+}

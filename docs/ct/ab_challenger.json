@@ -1,0 +1,104 @@
+{
+  "experiment": "strategy_compare",
+  "n_items": 10,
+  "started_at": "2019-10-31T23:44:00+09:00",
+  "ended_at": "2019-11-01T01:44:01.999000+09:00",
+  "primary_metrics": [
+    "user_cvr",
+    "ctr",
+    "cvr"
+  ],
+  "arms": [
+    {
+      "name": "popular",
+      "users": 980,
+      "impressions": 29400,
+      "views": 12235,
+      "carts": 4279,
+      "purchases": 1953,
+      "viewers": 980,
+      "buyers": 735,
+      "user_ctr": 1.0,
+      "user_cvr": 0.75,
+      "ctr": 0.416156462585034,
+      "cvr": 0.06642857142857143,
+      "exploration_rate": 0.0
+    },
+    {
+      "name": "full_pipeline",
+      "users": 1020,
+      "impressions": 30600,
+      "views": 16924,
+      "carts": 7125,
+      "purchases": 3408,
+      "viewers": 1020,
+      "buyers": 890,
+      "user_ctr": 1.0,
+      "user_cvr": 0.8725490196078431,
+      "ctr": 0.5530718954248366,
+      "cvr": 0.11137254901960784,
+      "exploration_rate": 0.1
+    }
+  ],
+  "comparisons": [
+    {
+      "treatment": "full_pipeline",
+      "metric": "user_ctr",
+      "test": "chi_square",
+      "control_rate": 1.0,
+      "treatment_rate": 1.0,
+      "diff": 0.0,
+      "lift": 0.0,
+      "p_value": 1.0,
+      "ci_low": 0.0,
+      "ci_high": 0.0,
+      "significant": false,
+      "primary": false
+    },
+    {
+      "treatment": "full_pipeline",
+      "metric": "user_cvr",
+      "test": "chi_square",
+      "control_rate": 0.75,
+      "treatment_rate": 0.8725490196078431,
+      "diff": 0.12254901960784315,
+      "lift": 0.16339869281045752,
+      "p_value": 2.2293504269303054e-12,
+      "ci_low": 0.08858146826215405,
+      "ci_high": 0.15651657095353225,
+      "significant": true,
+      "primary": true
+    },
+    {
+      "treatment": "full_pipeline",
+      "metric": "ctr",
+      "test": "delta_z",
+      "control_rate": 0.416156462585034,
+      "treatment_rate": 0.5530718954248366,
+      "diff": 0.13691543283980256,
+      "lift": 0.3289998958308292,
+      "p_value": 1.800521101259664e-95,
+      "ci_low": 0.12397140124228237,
+      "ci_high": 0.14985946443732276,
+      "significant": true,
+      "primary": true
+    },
+    {
+      "treatment": "full_pipeline",
+      "metric": "cvr",
+      "test": "delta_z",
+      "control_rate": 0.06642857142857143,
+      "treatment_rate": 0.11137254901960784,
+      "diff": 0.04494397759103641,
+      "lift": 0.6765760067467846,
+      "p_value": 1.4327434166061826e-42,
+      "ci_low": 0.038502383678399164,
+      "ci_high": 0.051385571503673656,
+      "significant": true,
+      "primary": true
+    }
+  ],
+  "simulator": "src.simulator.factory:build_for_abtest",
+  "as_of": "2019-10-31T23:44:00+09:00",
+  "rounds": 3
+}

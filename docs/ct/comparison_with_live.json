@@ -1,0 +1,48 @@
+{
+  "as_of": "2019-10-31T20:37:10+09:00",
+  "until": null,
+  "window_events": 34213,
+  "window_last_event": "2019-11-01 15:09:40.490749+09:00",
+  "n_users": 565,
+  "confidence_level": 0.95,
+  "champion": {
+    "versions": {
+      "two_tower": 6,
+      "deepfm": 3,
+      "session_gru": 2
+    },
+    "metrics": {
+      "hitrate_at_50": 0.8070796460176991,
+      "ndcg_at_50": 0.3932748321175741,
+      "coverage": 0.1104588724728649,
+      "recall_at_50": 0.615619051548255
+    }
+  },
+  "challenger": {
+    "versions": {
+      "two_tower": 7,
+      "deepfm": 4,
+      "session_gru": 3
+    },
+    "metrics": {
+      "hitrate_at_50": 0.7132743362831858,
+      "ndcg_at_50": 0.29814536432087846,
+      "coverage": 0.11284655246118716,
+      "recall_at_50": 0.4755941354613921
+    }
+  },
+  "paired_diff": {
+    "hitrate_at_50": {
+      "mean": -0.09380530973451327,
+      "low": -0.12286032878566654,
+      "high": -0.06475029068336001,
+      "verdict": "worse"
+    },
+    "ndcg_at_50": {
+      "mean": -0.09512946779669557,
+      "low": -0.11271876766688671,
+      "high": -0.07754016792650442,
+      "verdict": "worse"
+    }
+  }
+}
