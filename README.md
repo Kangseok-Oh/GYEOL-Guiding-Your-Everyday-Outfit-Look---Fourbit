@@ -198,7 +198,8 @@ uv run --env-file .env python -m src.pipeline.monitor --metric hitrate_at_50=0.1
 ```
 
 - `--metric`을 주지 않으면 실시간 로그(`data/live/events.jsonl`)로 HitRate@50·CTR를 계산한다. 추천이 `monitor_min_requests`(200)건보다 적으면 계산하지 않는다.
-- 기준 시각은 이벤트 로그의 마지막 이벤트 직후다 (이벤트가 시뮬레이션 날짜라서). 요청 시각이 곧 재학습 데이터의 끝이 된다.
+- 기준 시각은 이벤트 로그의 마지막 이벤트 직후다 (이벤트가 시뮬레이션 날짜라서).
+- 신규 로그는 운영 버전의 재학습 구간 끝(cutoff) 이후 이벤트다. 재학습 job은 신규 로그 중 최근 1만 건(`retrain_new_log_threshold`)을 8:1:1로 나눠 그 train 끝까지 학습하고, 그 시각을 새 버전의 cutoff로 남긴다. 학습하지 못한 마지막 2할(약 2천 건)은 다음 확인에서 다시 신규 로그로 센다. 이 꼬리만으로는 임계값보다 적어 활성화 직후 바로 다시 요청하지 않는다 (재학습 중에 실시간 로그가 임계값만큼 쌓였으면 요청한다).
 - 재학습 job이 처리하지 않은 요청이 있거나, 발행된 새 버전이 아직 활성화되지 않은 모델은 다시 요청하지 않는다.
 
 요청이 생기면 호스트에서 재학습 job(C)을 실행한다. 학습이 무거워 서빙과 같은 자원에서 자동으로 돌리지 않고, compose에도 넣지 않았다.
@@ -222,6 +223,8 @@ uv run --env-file .env python -m src.pipeline.monitor.compare --result models/_r
 # → docs/ct_comparison_<cutoff>.json · .md: 운영(CURRENT)·도전 버전의 HitRate·NDCG·Coverage와 사용자별 차이의 신뢰구간
 ```
 
+- 실시간 시뮬레이터 로그는 운영 버전이 보여 준 추천에 대한 반응이라, 이 로그로 비교하면 운영 버전이 유리하게 나온다. 도전 버전이 학습하지 않은 배치 구간만 보려면 `--until <재학습 요청 시각>`을 준다. 대신 사용자가 적어 신뢰구간이 넓다. 교체 판단은 각 버전이 직접 추천을 보여 주는 A/B 실험으로 한다 (시연 결과 [docs/ct_report.md](docs/ct_report.md)).
+
 - **A의 최종 TEST 평가가 끝나기 전에는 재학습 버전을 활성화하지 않는다.** TEST 기간 이벤트로 학습한 버전이다.
 - 쓰지 않기로 한 버전은 `models/<model>/v<N>` 디렉터리를 지우거나 `models/` 밖으로 옮긴다. 그래야 모니터가 활성화 대기를 풀고 다음 확인에서 다시 요청한다.
 - 되돌리려면 `CURRENT`를 이전 버전으로 다시 쓴다.
@@ -244,5 +247,6 @@ uv run --env-file .env python -m src.pipeline.monitor.compare --result models/_r
 - [docs/decisions.md](docs/decisions.md) — 설계 결정 기록
 - [docs/search_report.md](docs/search_report.md) — 검색 실험 리포트
 - [docs/latency.json](docs/latency.json) — API 응답 시간 측정 결과 (`src.serving.benchmark`)
+- [docs/ct_report.md](docs/ct_report.md) — CT 시연 (재학습 → 비교 → 활성화, 운영·재학습 버전 A/B)
 - `docs/offline_evaluation_<split>.md` — 오프라인 추천 평가 (`python -m src.evaluation.offline`이 만든다)
 - 추천 · A/B 테스트 · 최종 리포트 (작성 중)

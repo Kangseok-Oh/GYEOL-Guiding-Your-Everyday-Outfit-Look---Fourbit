@@ -1,0 +1,91 @@
+{
+  "two_tower": {
+    "version": 7,
+    "retrain": {
+      "request": "20191031T234359000001",
+      "reason": "new_logs",
+      "triggered_at": "2019-10-31 23:43:59.000001+09:00",
+      "request_cutoff": "2019-10-31T23:43:59.000001+09:00",
+      "cutoff": "2019-10-31T20:37:10+09:00",
+      "train_data_end": "2019-10-31T20:37:10+09:00",
+      "valid_data_end": "2019-10-31T22:02:31+09:00",
+      "observed_watermark": "2019-10-31T23:43:59+09:00",
+      "split_policy": "ct_trailing_window_v1",
+      "new_events_trained": 97993,
+      "new_events_untrained": 2007,
+      "data_fingerprint_sha256": "a4e590ed1f3972d4b265416e2aa584666e808f898e0ee9be447b9b920c292576",
+      "window_events": 1000000,
+      "new_events_since_parent": 100000,
+      "parent_version": 6,
+      "epochs": 22,
+      "epochs_overridden": false,
+      "smoke_test": false,
+      "source_commit": null,
+      "config_sha256": "a8b72bcc4ca7a318e3bc6bf2e1b660bc81d8ed75afc7817d0aa505bc9e1bfdbf",
+      "data_preparation": "ct_split (build_splits.chronological_boundaries on the latest new logs) + scripts.build_ranking_samples / generate_two_tower_data (Part A, unchanged)"
+    },
+    "metrics": {}
+  },
+  "deepfm": {
+    "version": 4,
+    "retrain": {
+      "request": "20191031T234359000001",
+      "reason": "new_logs",
+      "triggered_at": "2019-10-31 23:43:59.000001+09:00",
+      "request_cutoff": "2019-10-31T23:43:59.000001+09:00",
+      "cutoff": "2019-10-31T20:37:10+09:00",
+      "train_data_end": "2019-10-31T20:37:10+09:00",
+      "valid_data_end": "2019-10-31T22:02:31+09:00",
+      "observed_watermark": "2019-10-31T23:43:59+09:00",
+      "split_policy": "ct_trailing_window_v1",
+      "new_events_trained": 97993,
+      "new_events_untrained": 2007,
+      "data_fingerprint_sha256": "a4e590ed1f3972d4b265416e2aa584666e808f898e0ee9be447b9b920c292576",
+      "window_events": 1000000,
+      "new_events_since_parent": 100000,
+      "parent_version": 3,
+      "epochs": 7,
+      "epochs_overridden": false,
+      "smoke_test": false,
+      "source_commit": null,
+      "config_sha256": "a8b72bcc4ca7a318e3bc6bf2e1b660bc81d8ed75afc7817d0aa505bc9e1bfdbf",
+      "data_preparation": "ct_split (build_splits.chronological_boundaries on the latest new logs) + scripts.build_ranking_samples / generate_two_tower_data (Part A, unchanged)"
+    },
+    "metrics": {
+      "auc": 0.7282970975815156,
+      "bce": 0.5222099913243009
+    }
+  },
+  "session_gru": {
+    "version": 3,
+    "retrain": {
+      "request": "20191031T234359000001",
+      "reason": "new_logs",
+      "triggered_at": "2019-10-31 23:43:59.000001+09:00",
+      "request_cutoff": "2019-10-31T23:43:59.000001+09:00",
+      "cutoff": "2019-10-31T20:37:10+09:00",
+      "train_data_end": "2019-10-31T20:37:10+09:00",
+      "valid_data_end": "2019-10-31T22:02:31+09:00",
+      "observed_watermark": "2019-10-31T23:43:59+09:00",
+      "split_policy": "ct_trailing_window_v1",
+      "new_events_trained": 97993,
+      "new_events_untrained": 2007,
+      "data_fingerprint_sha256": "a4e590ed1f3972d4b265416e2aa584666e808f898e0ee9be447b9b920c292576",
+      "window_events": 1000000,
+      "new_events_since_parent": 100000,
+      "parent_version": 2,
+      "epochs": 7,
+      "epochs_overridden": false,
+      "smoke_test": false,
+      "source_commit": null,
+      "config_sha256": "a8b72bcc4ca7a318e3bc6bf2e1b660bc81d8ed75afc7817d0aa505bc9e1bfdbf",
+      "data_preparation": "ct_split (build_splits.chronological_boundaries on the latest new logs) + scripts.build_ranking_samples / generate_two_tower_data (Part A, unchanged)"
+    },
+    "metrics": {
+      "hit_rate_at_1": 0.35911602209944754,
+      "hit_rate_at_5": 0.7292817679558011,
+      "mrr_at_10": 0.49919100236779795,
+      "ndcg_at_10": 0.5712220577681117
+    }
+  }
+}
