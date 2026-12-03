@@ -312,7 +312,7 @@ macOS에서는 main에도 발생하는 torch/faiss OpenMP 충돌 때문에 11/30
 | 시드 | `seed: 42` (시뮬레이터, 분할, 학습 공통, `src/common/seed.py`) |
 | 모델 버전 | Two-Tower v6, DeepFM v3, 세션 GRU v2 |
 | 후보 수 / 평가 K | `candidate_n` 300 / `recommend_k` 50 |
-| Two-Tower | 임베딩 16차원, FAISS HNSW `hnsw_ef_search` 512, 조회 수 `search_k` 600 |
+| Two-Tower | 임베딩 32차원 (실제 v6 학습값, config 기본값 16), FAISS HNSW `hnsw_ef_search` 512, 조회 수 `search_k` 600 |
 | 세션 결합 | `session_fusion.weight` 0.2, `top_cells` 3, `per_cell` 100 |
 | 재랭킹 | 같은 카테고리 연속 최대 2, MAB epsilon-greedy ε 0.1·탐색 슬롯 1~2개, cold start 기준 이벤트 5개, 신규 상품 7일·후보 20개, 노출 벌점 1.2·반감기 요청 10,000회 |
 
