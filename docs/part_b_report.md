@@ -2,7 +2,7 @@
 
 김소원 · Fourbit · 2026.12.03
 
-> 기준: main f1bad99. 자세한 실험과 표는 [search_report.md](search_report.md)(검색), [abtest_report.md](abtest_report.md)(A/B)에 있고, 이 문서는 B 파트의 결과와 결정만 모은 요약이다.
+> 기준: main 58a4af8 (B↔D 교차 검증 #110 포함). 자세한 실험과 표는 [search_report.md](search_report.md)(검색), [abtest_report.md](abtest_report.md)(A/B)에 있고, 이 문서는 B 파트의 결과와 결정만 모은 요약이다.
 
 ## 1. 담당
 
@@ -49,7 +49,7 @@
 | 항목 | 내용 |
 |---|---|
 | 평가 규칙 | 튜닝은 valid만, test는 결정마다 1회. 지표는 `src/evaluation/metrics.py`만 사용 |
-| 테스트 | 검색·수정형·A/B·오프라인–온라인·대시보드·점수 반영 NDCG 단위 테스트. 전체 pytest CI 통과 |
+| 테스트 | 검색·수정형·A/B·오프라인–온라인·대시보드·점수 반영 NDCG 단위 테스트. 전체 pytest 869 통과, 9 skip (작업 공간, main 58a4af8), CI 통과 |
 | B↔D 교차 검증 | API 응답 규격, p95, `docker compose up`, 대시보드(노트북 Docker에서 수정형 데모 확인) (search_report 11장) |
 | A/B 재현성 | 같은 데이터·모델·코드로 두 번 돌려 모든 수치·p-value 일치 (main 8565b04, 268121d) |
 | 실험 도구 재사용 | D의 CT 시연에서 운영·재학습 모델 비교에 같은 A/B 실험을 그대로 사용 (ct_report) |
