@@ -417,6 +417,6 @@ AGENTS.md 9장의 B↔D 검증 항목을 최종 코드(main f1bad99), 최종 데
 - 환경: Core Ultra 7 155H(bfloat16 미지원 → float32), Docker Desktop, `docker compose up redis api dashboard`.
 - API가 준비되기까지 약 45초가 걸렸다 (이벤트 100만 건 재생 13초, 모델·검색 엔진 로딩, 연산 정밀도 비교, 검색 워밍업). 이미지의 `HEALTHCHECK --start-period=20s`가 먼저 끝나 API가 unhealthy로 판정됐고, 대시보드(`depends_on: service_healthy`)가 시작되지 않았다 (`dependency api failed to start`).
 - API는 그 뒤 healthy가 되므로 `docker compose up -d dashboard`로 대시보드만 다시 띄우면 된다.
-- 채점 환경이 느릴 수 있어 API `--start-period`를 늘리도록 D에 전달했다 (Docker 설정은 D 담당).
+- 채점 환경이 느릴 수 있어 API `--start-period`를 120초 정도로 늘리도록 D에 제안했다 (Docker 설정은 D 담당).
 
 **노트북 대시보드에서 벤치마크 차트가 비는 것**: 평가 결과 파일(`data/eval/*.json`)은 git에 넣지 않아, 평가를 돌리지 않은 컴퓨터에서는 "결과 파일이 없습니다"가 표시된다. 검색 품질의 공식 수치는 이 리포트와 `docs/latency.json`에 있다.
