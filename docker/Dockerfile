@@ -32,7 +32,9 @@ USER app
 
 FROM base AS api
 EXPOSE 8000
-HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
+# 시작 시 이벤트 재생·모델·검색 엔진 로딩이 느린 PC에서 45초 이상 걸린다 (decisions.md "API 헬스체크 대기").
+# start-period 안에서도 검사가 성공하면 바로 healthy가 되므로 빠른 PC의 기동은 늦어지지 않는다.
+HEALTHCHECK --interval=10s --timeout=3s --start-period=120s --retries=3 \
     CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"
 CMD ["uvicorn", "src.serving.app:app", "--host", "0.0.0.0", "--port", "8000"]
 
