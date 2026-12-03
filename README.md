@@ -246,7 +246,9 @@ uv run --env-file .env python -m src.pipeline.monitor.compare --result models/_r
 
 - [docs/decisions.md](docs/decisions.md) — 설계 결정 기록
 - [docs/search_report.md](docs/search_report.md) — 검색 실험 리포트
+- [docs/recommendation_report.md](docs/recommendation_report.md) — 추천 모델 실험 리포트 (평가 프로토콜은 부록)
+- [docs/offline_evaluation_test.md](docs/offline_evaluation_test.md) — 최종 TEST 오프라인 추천 평가 (`python -m src.evaluation.offline --split test`, 1회)
+- [docs/abtest_report.md](docs/abtest_report.md) — A/B 테스트 리포트
 - [docs/latency.json](docs/latency.json) — API 응답 시간 측정 결과 (`src.serving.benchmark`)
 - [docs/ct_report.md](docs/ct_report.md) — CT 시연 (재학습 → 비교 → 활성화, 운영·재학습 버전 A/B)
-- `docs/offline_evaluation_<split>.md` — 오프라인 추천 평가 (`python -m src.evaluation.offline`이 만든다)
-- 추천 · A/B 테스트 · 최종 리포트 (작성 중)
+- 최종 리포트 (작성 중)

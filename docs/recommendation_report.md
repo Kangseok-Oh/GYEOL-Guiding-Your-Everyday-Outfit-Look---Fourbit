@@ -134,6 +134,8 @@ CT는 최신 신규 로그 중 최대 트리거 임계값(10,000건)만 8:1:1 �
 
 ## 4. 시험 및 검증 결과
 
+데이터 분할, 지표 정의와 계산식, 시드·설정값, 측정 환경은 [부록. 평가 프로토콜](#부록-평가-프로토콜)에 있다.
+
 ### 4.1 최종 승인 모델 기준 VALID (11/28)
 
 11/24 appeal1.3 데이터, Two-Tower v6 / DeepFM v3 / GRU v2, seed 42, 노출 벌점 및 GRU w=0.2. 1,295명 구매 사용자 기반 통합 평가, Recall은 공식 warm 집단(기존 통합 평가 기준 1,013명). D의 결과와 C의 독립 실행 결과가 소수점 4자리까지 일치했다. TRAIN 이벤트만 평가 시점의 피처 상태 재생에 사용했다. 아래 수치는 TEST 결과가 아니며, w=0.2 선택에 쓰였으므로 선택 편향이 있다.
@@ -198,7 +200,7 @@ GRU v2 독립 VALID 다음 셀 예측 Hit@1 0.4196, Hit@5 0.7417, MRR@10 0.5535,
 
 ### 4.4 응답 시간 (D, Docker·Redis 공식 측정)
 
-출처: `docs/latency.json`, 2026-11-30 09:41 측정, FeatureStore Redis, warm-up 10회 후 100회 p95. 4.1절의 C 로컬 측정과는 환경이 다르다.
+출처: `docs/latency.json`, 2026-11-30 09:41 측정, FeatureStore Redis, warm-up 10회 후 100회 p95. 측정 환경은 Ryzen 7 7800X3D 데스크톱(WSL2), API 컨테이너 CPU 물리 4코어 제한, GPU 미사용이다(부록 A.5). 4.1절의 C 로컬 측정과는 환경이 다르다.
 
 | 측정 | p95 | 예산 | 판정 |
 |---|---:|---:|---|
@@ -257,3 +259,66 @@ macOS에서는 main에도 발생하는 torch/faiss OpenMP 충돌 때문에 11/30
 - 모델: `two_tower/v6`, `deepfm/v3`, `session_gru/v2`. 최종 ZIP 해시 앞자리 `19712ebe…`(전체 해시는 원본 manifest 참조). `python -m src.evaluation.offline --split valid`로 동일 데이터·모델·config·평가 시점에서 비교, 최종 보고는 `--split test` 1회(#104). CT는 `python -m src.pipeline.retrain --pending` (격리된 TRAIN/합성 시연 또는 공식 TEST 평가 종료 뒤 운영 로그 사용).
 
 작성 시점의 한계: VALID·실험 수치는 C의 개발/실험 기록, TEST·A/B·응답 시간·CT 시연 수치는 main `03bba14`에 머지된 각 역할의 리포트에 근거한다. 이 보고서를 위해 추가 학습·평가·설정 변경은 하지 않았다. 배포 ZIP의 Drive 업로드 상태와 W9 교차 검증 결과는 팀 증빙으로 확인한다.
+
+## 부록. 평가 프로토콜
+
+> D 보충 (2026-12-03). 과제 명세가 리포트에 요구하는 항목(데이터 분할, 지표 정의·계산식, 재현용 시드·설정값, 응답 시간 실측 환경)을 저장소 코드·설정 기준으로 정리했다. 베이스라인 대비 개선율은 4.2절에 있다. 새로 측정한 값은 없다.
+
+### A.1 데이터
+
+| 항목 | 값 |
+|---|---|
+| 상품 | 104,106건 (H&M 상품 정보 한국어화). TEST 평가 시점까지 등록된 추천 가능 상품 95,469건 |
+| 사용자 | 10,000명 (페르소나 6종) |
+| 행동 로그 | 1,000,000건, A의 시뮬레이터 배치 생성 (최종 데이터 data_v6, 상품 매력도 σ 1.3) |
+| 이벤트 종류 | impression, search, view, cart, purchase |
+
+### A.2 데이터 분할
+
+전체 이벤트를 시각 순으로 8:1:1로 나눈다 (`scripts/build_splits.py`, `configs/config.yaml`의 `data.split`). 같은 시각의 이벤트는 같은 구간에 들어간다. Two-Tower·랭킹 학습 데이터는 이 경계를 읽기만 한다.
+
+| 구간 | 기간 (KST) | 이벤트 | 쓰임 |
+|---|---|---:|---|
+| train | ~ 2019-10-12 09:04:26 전 | 800,000 | 학습, 피처·인기 집계 |
+| valid | 2019-10-12 09:04:26 ~ 2019-10-23 22:14:22 전 | 100,000 | 튜닝, 중간 평가 |
+| test | 2019-10-23 22:14:22 ~ 2019-10-31 23:43:59 | 100,000 | 최종 평가 1회 (#104) |
+
+- 추천 시점(as_of)은 평가 구간의 시작이다 (valid는 train 끝, test는 valid 끝). 오프라인 러너는 as_of 이전 이벤트만으로 사용자 피처·인기·트렌딩을 만들고, as_of 이후 데이터로 학습한 모델은 거부한다 (`src/evaluation/offline.py`).
+- 네거티브: Two-Tower는 랜덤 1:4 (`data.negative_sampling.two_tower_ratio`), 랭킹은 노출 후 비클릭 (`impression_no_click`).
+- 4.2절의 TEST 결과를 본 뒤 모델·설정을 바꾸지 않았다.
+
+### A.3 지표 정의와 계산식
+
+모든 지표는 `src/evaluation/metrics.py`의 함수로 계산한다. 사용자 u의 정답 R_u는 평가 구간에 u가 실제로 구매한 상품 집합, L_u@K는 u에게 추천한 상위 K개 목록이다. 구매가 없는 사용자는 평가에서 뺀다 (TEST 1,139명).
+
+| 지표 | 계산식 | 대상 |
+|---|---|---|
+| HitRate@K | mean_u 1[ L_u@K ∩ R_u ≠ ∅ ] | 전체 사용자 (cold 포함, cold는 폴백 목록), K = 50 |
+| Recall@K | mean_u \|L_u@K ∩ R_u\| / \|R_u\| | Recall@300은 warm 사용자의 Two-Tower 후보 (랭킹 전) |
+| NDCG@K | mean_u DCG_u / IDCG_u, DCG_u = Σ_{i ≤ K, i번째 상품 ∈ R_u} 1 / log2(i + 1), IDCG_u = Σ_{i = 1}^{min(\|R_u\|, K)} 1 / log2(i + 1) | 전체 사용자, K = 50. 정답은 0/1, 같은 정답이 두 번 나오면 한 번만 센다 |
+| Coverage@K | \|∪_u L_u@K\| / 추천 가능 상품 수 | 전체 사용자 목록 합집합, 분모는 as_of까지 등록된 상품 |
+| Ranking AUC | (Σ 양성 순위 − P(P + 1) / 2) / (P · N), 점수 오름차순 순위, 동점은 평균 순위 (Mann-Whitney U) | 평가 구간 노출마다 Ranker 점수와 클릭 라벨. P·N은 양성·음성 수 |
+| 개선율 | full_pipeline ÷ 베이스라인 − 1 | 베이스라인: popular, two_tower_only |
+
+- warm/cold: 사용자 이벤트 수가 `cold_start_min_events`(5) 이상이면 warm이다. 서빙과 같은 기준이다.
+- 클릭 라벨: 노출 뒤 같은 세션에서 같은 상품을 view하면 1이다 (`scripts.build_ranking_samples`와 같은 규칙). 노출마다 그 시각 직전까지의 이벤트를 FeatureStore에 반영한 상태로 채점한다.
+
+### A.4 재현용 시드와 설정값
+
+`configs/config.yaml` (main 기준) 값이다. 모델별 학습 하이퍼파라미터는 각 `models/<model>/v<N>/meta.json`의 `params`에 있다.
+
+| 항목 | 값 |
+|---|---|
+| 시드 | `seed: 42` (시뮬레이터, 분할, 학습 공통, `src/common/seed.py`) |
+| 모델 버전 | Two-Tower v6, DeepFM v3, 세션 GRU v2 |
+| 후보 수 / 평가 K | `candidate_n` 300 / `recommend_k` 50 |
+| Two-Tower | 임베딩 16차원, FAISS HNSW `hnsw_ef_search` 512, 조회 수 `search_k` 600 |
+| 세션 결합 | `session_fusion.weight` 0.2, `top_cells` 3, `per_cell` 100 |
+| 재랭킹 | 같은 카테고리 연속 최대 2, MAB epsilon-greedy ε 0.1·탐색 슬롯 1~2개, cold start 기준 이벤트 5개, 신규 상품 7일·후보 20개, 노출 벌점 1.2·반감기 요청 10,000회 |
+
+### A.5 측정 환경
+
+| 측정 | 환경 |
+|---|---|
+| 최종 TEST 오프라인 평가 (4.2절) | 2026-11-30, D 데스크톱 (AMD Ryzen 7 7800X3D 8코어, WSL2 Ubuntu 24.04, 메모리 15GB, Python 3.12, torch CPU, GPU 미사용), main `73cf55c` |
+| 응답 시간 (4.4절) | 같은 데스크톱에서 `docker compose`로 Redis·API·대시보드 실행. API 컨테이너는 CPU 물리 4코어(명세 최소 사양)와 메모리 4GB로 제한, GPU 미사용. `src.serving.benchmark`로 단건 요청 warm-up 10회 뒤 100회의 p95 |
