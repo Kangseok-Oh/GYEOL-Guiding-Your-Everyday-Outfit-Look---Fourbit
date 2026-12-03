@@ -251,4 +251,5 @@ uv run --env-file .env python -m src.pipeline.monitor.compare --result models/_r
 - [docs/abtest_report.md](docs/abtest_report.md) — A/B 테스트 리포트
 - [docs/latency.json](docs/latency.json) — API 응답 시간 측정 결과 (`src.serving.benchmark`)
 - [docs/ct_report.md](docs/ct_report.md) — CT 시연 (재학습 → 비교 → 활성화, 운영·재학습 버전 A/B)
+- [docs/data_evaluation_report.md](docs/data_evaluation_report.md) — 데이터·시뮬레이터·평가 실험 (A)
 - 최종 리포트 (작성 중)
