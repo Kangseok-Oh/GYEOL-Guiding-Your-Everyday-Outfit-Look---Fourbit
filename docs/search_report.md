@@ -400,3 +400,23 @@ uv run --env-file .env python -m src.search.composed_eval --split test --photo-d
 - 로그 끝(2019-11-01) 이후 등록 상품 8,142개도 카탈로그 그대로 인덱스에 넣었다.
 - 7.4장까지의 응답 시간은 검색 엔진 호출까지 잰 값이다. HTTP를 포함한 API p95는 7.5장이다. 기준(200ms)은 bfloat16을 지원하는 CPU에서 맞추며, 지원하지 않는 CPU(노트북 등)에서는 이미지·하이브리드 검색이 넘는다.
 - 이미지 쿼리는 카탈로그 상품 사진을 변형한 것이라, 사용자가 찍은 실제 사진보다 쉽다. image 지표는 상한에 가깝게 봐야 한다.
+
+## 11. B↔D 최종 교차 검증 (2026-12-03)
+
+AGENTS.md 9장의 B↔D 검증 항목을 최종 코드(main f1bad99), 최종 데이터(data_v6)·모델(Two-Tower v6, DeepFM v3, GRU v2)로 확인했다.
+
+| 항목 | 확인 방법 | 결과 |
+|---|---|---|
+| API 응답 규격 (7장) | `tests/test_serving_api.py`: 검색 세 종류의 `search_type`·`results[]`·`latency_ms`·`total_count`, 추천의 `recommendations[]`·`pipeline_latency`·`session_context` 필드 검사. CI `check` | 통과 |
+| 응답 시간 p95 | D 측정 (#103, 7.6장): docker compose, API CPU 4코어, 3회 | 전 항목 200ms 이내. 일반 하이브리드 183~193ms로 여유가 가장 작다 |
+| `docker compose up` 전체 기동 | CI `compose-up`(모델 없이 stub, 120초 대기), D 데스크톱, B 노트북 | 기동된다. **노트북에서는 대시보드가 한 번에 뜨지 않았다** (아래) |
+| 대시보드 | B 노트북의 Docker에서 전 구역 표시, "수정형 검색 → 직접 해 보기"로 상품 사진 업로드 | 결과 10개가 상품 사진과 함께 나온다 (분홍 바지 + "밝은 빨간색으로" → 빨간 바지 5개, 199ms / 플리츠 치마 + "드레스로" → 비슷한 무늬의 드레스 5개, 208ms) |
+
+**노트북에서 대시보드가 바로 뜨지 않은 문제**
+
+- 환경: Core Ultra 7 155H(bfloat16 미지원 → float32), Docker Desktop, `docker compose up redis api dashboard`.
+- API가 준비되기까지 약 45초가 걸렸다 (이벤트 100만 건 재생 13초, 모델·검색 엔진 로딩, 연산 정밀도 비교, 검색 워밍업). 이미지의 `HEALTHCHECK --start-period=20s`가 먼저 끝나 API가 unhealthy로 판정됐고, 대시보드(`depends_on: service_healthy`)가 시작되지 않았다 (`dependency api failed to start`).
+- API는 그 뒤 healthy가 되므로 `docker compose up -d dashboard`로 대시보드만 다시 띄우면 된다.
+- 채점 환경이 느릴 수 있어 API `--start-period`를 120초 정도로 늘리도록 D에 제안했다 (Docker 설정은 D 담당).
+
+**노트북 대시보드에서 벤치마크 차트가 비는 것**: 평가 결과 파일(`data/eval/*.json`)은 git에 넣지 않아, 평가를 돌리지 않은 컴퓨터에서는 "결과 파일이 없습니다"가 표시된다. 검색 품질의 공식 수치는 이 리포트와 `docs/latency.json`에 있다.
