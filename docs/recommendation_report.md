@@ -3,6 +3,8 @@
 정승현 · Fourbit · 산학프로젝트 · 2026.12.03
 
 > 작성 기준: main `03bba14` (2026-12-03). 11/28 최종 VALID 재현 결과에 최종 TEST(#104), A/B(#102·#106), CT 학습 구간 수정(#105)과 D의 CT 시연(#107)을 더했다. VALID 표는 그대로 두고, TEST·A/B·CT 시연은 별도 표로 구분한다. TEST·A/B·지연 시간은 C가 직접 실행한 값이 아니라 저장소에 머지된 각 역할의 리포트를 인용한 것이다.
+>
+> 2026-12-04 갱신 (main `4e67203`): W9 A↔C 최종 교차 검증의 C 측 결과를 [9장](#9-w9-최종-교차-검증-a--c)에 더하고, A의 데이터·평가 리포트와 NDCG 분석을 맞췄다(3장 이슈 3, 4.2절, 7장). 모델·설정·TEST 데이터는 바꾸지 않았다.
 
 ## 1. 프로젝트 개요와 개인 기여
 
@@ -66,7 +68,7 @@ DeepFM은 `logit = bias + linear + FM + DNN` 구조다. 1차 효과, 2차 피처
 
 ### 2.4 모델 버전과 재학습
 
-모델은 `models/<model>/v<N>/`에 저장하고 가중치, vocabulary, 인덱스, 메타데이터 및 필요한 스냅샷을 함께 제공한다. 로더 계약(`src/contracts/model_registry.py`, 모델별 `load(version_dir, meta, deps)`는 C 구현)과 D의 ModelSet으로 검증하며 CURRENT는 활성 버전을 가리킨다. CT는 기존 학습기를 재사용하며 스테이징, 로더 검증, 신규 버전 발행을 수행한다. 중복 요청·동시 실행·실패·재시도를 관리하고 결과에 `validated_combination`을 기록한다. 자동 품질 개선을 가정하지 않고 D가 비교 평가 뒤 활성화를 결정한다. 발행과 활성화를 분리해 실패한 학습이 운영 모델을 바꾸지 않도록 했다.
+모델은 `models/<model>/v<N>/`에 저장하고 가중치, vocabulary, 인덱스, 메타데이터 및 필요한 스냅샷을 함께 제공한다. 로더 계약(`src/contracts/model_registry.py`, 모델별 `load(version_dir, meta, deps)`는 C 구현)과 D의 ModelSet으로 검증하며 CURRENT는 활성 버전을 가리킨다. CT는 기존 학습기를 재사용하며 스테이징, 로더 검증, 신규 버전 발행을 수행한다. 같은 요청의 중복 처리와 동시 실행(잠금 파일)을 막고, 실패한 모델은 발행하지 않으며, 결과에 `validated_combination`을 기록한다. **재시도는 자동이 아니다.** 운영자가 `--retry`로 직접 다시 실행하고, 실패한 모델만 다시 학습하며, 학습 구간 지문이 달라졌으면 거부한다. 학습 시간 제한(기본 없음)과 비정상 종료 뒤 남은 잠금 파일 정리도 수동이다. 자동 품질 개선을 가정하지 않고 D가 비교 평가 뒤 활성화를 결정한다. 발행과 활성화를 분리해 실패한 학습이 운영 모델을 바꾸지 않도록 했다.
 
 ## 3. 주요 문제 해결 과정
 
@@ -88,7 +90,11 @@ DeepFM은 `logit = bias + linear + FM + DNN` 구조다. 1차 효과, 2차 피처
 
 11/26 통합 VALID에서 NDCG@50 0.0428, Coverage 0.0981이었다. 랭킹 AUC가 높아도 구매 상품이 후보에 없거나 상위 50개 밖에 있으면 NDCG가 낮다. 진단에서 구매 상품 약 67%가 raw Two-Tower top-300에 없었고 warm 사용자 약 52%는 구매 상품 후보가 하나도 없었다. 후보 내 구매 상품의 중앙 순위는 약 75위였다. 후보 집합에서 완벽한 순서를 가정한 oracle NDCG 0.297과 실제 0.043 차이는 랭킹에도 개선 여지가 있다는 뜻이다. oracle은 배포 가능한 모델이 아니다.
 
-또한 DeepFM이 높은 과거 CTR 상품에 집중하면서 Coverage가 감소했다. D가 #79 노출 벌점 재랭킹(가중치 1.2, 요청 기반 반감기 10,000)을 구현했다. C는 병목 분석과 실제 아티팩트 통합 검증에 기여했다. 동일 11/24 모델 기준 fusion off의 Coverage는 0.2253, 최종 w=0.2는 0.2298로 목표를 넘었다. NDCG는 VALID 0.0471, 최종 TEST 0.0527로 목표 0.08 미달이다(4.2절). 클릭 목적과 구매 순위 목적이 다른 점, 후보 누락, 구매 순위 및 데이터 한계를 함께 보고한다. 클릭 목적 자체가 주원인이라는 결론은 내리지 않는다. 데이터 동결 합의에 따라 추가 목표 맞춤 튜닝은 하지 않았다.
+또한 DeepFM이 높은 과거 CTR 상품에 집중하면서 Coverage가 감소했다. D가 #79 노출 벌점 재랭킹(가중치 1.2, 요청 기반 반감기 10,000)을 구현했다. C는 병목 분석과 실제 아티팩트 통합 검증에 기여했다. 동일 11/24 모델 기준 fusion off의 Coverage는 0.2253, 최종 w=0.2는 0.2298로 목표를 넘었다. NDCG는 VALID 0.0471, 최종 TEST 0.0527로 목표 0.08 미달이다(4.2절).
+
+**A 리포트와 맞춘 해석 (12/04).** A의 데이터·평가 리포트(`docs/data_evaluation_report.md`, A PR 머지 전 브랜치 `a/data-evaluation-report` `f66d506` 기준)는 같은 TEST에서 숨은 취향을 아는 오라클 NDCG@50이 0.113, as_of 이전 로그만 쓰는 규칙 기준선이 0.073이라고 보고한다. 따라서 **NDCG 미달은 데이터가 허락하는 상한 때문이 아니라 모델 쪽 원인이다.** 이 로그 기준선은 Recall@300(0.353 vs 0.346), HitRate@50(0.263 vs 0.241), NDCG@50(0.073 vs 0.053)에서 모두 최종 모델보다 높다. 다만 이 기준선은 시뮬레이터가 취향을 만드는 세 축(소분류·색상·가격대)을 그대로 점수로 쓰고 검색 이벤트도 이력에 넣는 "구조를 아는 기준선"이다(A 리포트 5.1). 이 수치는 A의 `scripts.estimate_ceiling` 결과를 인용한 것이고 C가 재현하지 않았다.
+
+모델 쪽 원인으로 C가 근거를 가진 것은 두 가지다. ① 후보 누락: VALID 진단에서 구매 상품 약 67%가 Two-Tower top-300 밖이었다. ② 후보 내 순위: 후보 안 구매 상품의 중앙 순위가 약 75위였고, 같은 후보에서 순서만 완벽히 맞춘 oracle NDCG(0.297)와 실제(0.043)의 차이가 크다. 랭킹이 클릭(노출 후 조회)을 목표로 학습했고 NDCG 정답은 구매라는 **목표 불일치는 기여했을 수 있는 요인**이지만, 이를 분리한 실험은 하지 않아 주원인으로 단정하지 않는다. 데이터 동결 합의에 따라 추가 목표 맞춤 튜닝은 하지 않았다.
 
 ### 이슈 4. GRU 구현 후에도 추천 결과가 바뀌지 않음
 
@@ -174,6 +180,7 @@ GRU v2 독립 VALID 다음 셀 예측 Hit@1 0.4196, Hit@5 0.7417, MRR@10 0.5535,
 
 - full_pipeline은 popular 대비 HitRate +287%, NDCG +344%다. two_tower_only 대비로는 HitRate −2.1%, NDCG −10.7%, Recall@50 −18.1%로 **오프라인 정확도는 오히려 조금 낮고**, Coverage는 +57.7%다.
 - warm 896명 HitRate 0.2879 / NDCG 0.0630, cold 243명 0.0700 / 0.0145.
+- A의 TEST 로그 기준선(as_of 이전 로그의 소분류·색상·가격대 비율 규칙, A 리포트 인용·C 미재현)은 Recall@300 0.353, HitRate@50 0.263, NDCG@50 0.073으로 세 지표 모두 full_pipeline보다 높다. 위 개선율은 popular·two_tower_only 대비이며, 이 더 강한 기준선 대비 우위를 뜻하지 않는다(3장 이슈 3).
 - TEST 수치는 VALID와 평가 사용자·기간이 다르므로 VALID 대비 상승/하락으로 해석하지 않는다.
 
 ### 4.3 A/B 테스트 (B, #102·#106)
@@ -233,20 +240,20 @@ macOS에서는 main에도 발생하는 torch/faiss OpenMP 충돌 때문에 11/30
 
 ## 6. 프로젝트 관리 및 협업
 
-공통 계약, AGENTS.md 및 docs/decisions.md를 기준으로 담당 경계를 관리했다. 모델 로더와 D의 ModelSet 계약, A의 이벤트/평가 계약, B의 추천 전략 인터페이스를 재사용했다. 공유 설정과 계약 변경은 관련 담당자 승인 후 반영하고 기능별 PR로 분리했다. CI·리뷰·main 동기화·squash merge 절차를 사용했으며 decisions.md 충돌로 누락된 결합 기록을 복구했다. 성능 부족과 기각 실험을 숨기지 않고 팀에 공유했다. D의 CT 시연에서 발견된 오류를 C가 재현·수정하고(#105) 메타데이터 의미를 협의했으며, D가 해당 문서를 갱신했다(#107). 모델 아티팩트는 Git과 분리해 체크섬 있는 배포 ZIP으로 준비했다(실제 Drive 업로드 상태는 확인 필요).
+공통 계약, AGENTS.md 및 docs/decisions.md를 기준으로 담당 경계를 관리했다. 모델 로더와 D의 ModelSet 계약, A의 이벤트/평가 계약, B의 추천 전략 인터페이스를 재사용했다. 공유 설정과 계약 변경은 관련 담당자 승인 후 반영하고 기능별 PR로 분리했다. CI·리뷰·main 동기화·squash merge 절차를 사용했으며 decisions.md 충돌로 누락된 결합 기록을 복구했다. 성능 부족과 기각 실험을 숨기지 않고 팀에 공유했다. D의 CT 시연에서 발견된 오류를 C가 재현·수정하고(#105) 메타데이터 의미를 협의했으며, D가 해당 문서를 갱신했다(#107). 모델 아티팩트는 Git과 분리해 체크섬 있는 배포 ZIP(`GYEOL_PartC_Final_Models_20261128.zip`, sha256 `19712ebe…5c90f`)으로 준비했고, 팀 Drive 업로드는 C(정승현)가 확인했다(2026-12-04).
 
 ## 7. 미흡 사항과 향후 개선
 
 | 항목 | 현재 한계 / 후속 방향 |
 |---|---|
-| NDCG@50 | VALID 0.0471, TEST 0.0527 < 0.08. 후보 누락, 상위 구매 순위, 클릭/구매 목표 차이를 분석했으며 데이터 동결로 추가 개선 보류. 향후 구매 중심 다중 목적 학습·hard negative·후보 확장 검토 |
+| NDCG@50 | VALID 0.0471, TEST 0.0527 < 0.08. A의 TEST 오라클(0.113)과 로그 기준선(0.073)이 목표·모델보다 높아 데이터 상한이 아니라 모델 쪽 원인이다(A 리포트). 로그 기준선은 Recall@300·HitRate@50에서도 모델보다 조금 높다. 근거가 있는 원인은 후보 누락과 후보 내 구매 순위이고, 클릭/구매 목표 불일치는 기여 가능 요인(분리 검증 없음). 데이터 동결로 추가 개선 보류. 향후 구매 중심 다중 목적 학습·hard negative·후보 확장 검토 |
 | 오프라인 정확도 | TEST에서 full_pipeline이 two_tower_only보다 HitRate −2.1%, NDCG −10.7%. Coverage와 온라인 A/B에서는 앞서지만, 랭킹·재랭킹이 오프라인 구매 적중을 올렸다고 주장하지 않는다 |
 | 데이터 현실성 | H&M 상품 정보와 실제 행동 자료 참고 및 시뮬레이터 보정은 팀 작업. 합성 데이터 결과는 실제 고객 일반화 증거가 아님. 실제 로그 기반 외부 검증 필요 |
 | Fusion | w=0.2는 초기값; 작은 양수에서 후보 확장으로 불연속. fusion on/off를 분리한 A/B는 없음. 온라인 A/B 및 클릭 수별 적응 weight 검토 |
 | Cold start | D 폴백 의존. A/B 리허설의 two_tower_only 빈 목록 문제는 D가 같은 폴백을 적용해 해결(#99)했고 최종 A/B는 이 상태로 실행됨. cold 사용자 TEST HitRate@50 0.0700으로 warm(0.2879)보다 크게 낮음 |
-| CT | 신규 로그 학습은 D 시연에서 확인(97,993/100,000건). 재학습 버전은 A/B에서 운영 버전과 차이 없음(p = 0.60). 짧은 검증 구간, 늦게 도착한 이벤트와 중복 행 카운트(D 트리거), 재학습·비교·활성화는 수동 절차 |
+| CT | 신규 로그 학습은 D 시연에서 확인(97,993/100,000건). 재학습 버전은 A/B에서 운영 버전과 차이 없음(p = 0.60). 짧은 검증 구간, 늦게 도착한 이벤트와 중복 행 카운트(D 트리거), 재학습·재시도(`--retry`)·비교·활성화는 수동 절차. 자동 재시도, 학습 시간 제한, 남은 잠금 파일 자동 정리는 없음. 시연 버전 v7/v4/v3은 TEST 기간 로그까지 학습했으므로 TEST 평가·제출 모델로 쓰지 않음 |
 | 제외 | 별도 코디 조합 추천 및 추가 GRU embedding 기반 DeepFM 재학습은 필수 범위 밖 또는 기존 모델 유지 결정에 따라 미추진 |
-| 최종 검증 | TEST·A/B·Docker/Redis 지연은 4.2~4.4절에 반영. W9 교차 검증(A↔C, B↔D) 결과와 배포 ZIP 업로드 상태는 이 보고서에서 확인하지 않음 |
+| 최종 검증 | TEST·A/B·Docker/Redis 지연은 4.2~4.4절에 반영. W9 A↔C는 C 측 검증 완료, A 독립 검증 대기(9장). B↔D는 `docs/search_report.md` 11장. 배포 ZIP 업로드는 C가 확인 |
 
 ## 8. 근거 및 재현 자료
 
@@ -258,7 +265,119 @@ macOS에서는 main에도 발생하는 torch/faiss OpenMP 충돌 때문에 11/30
 - 로컬 실험 기록(저장소 밖): `2026-11-26-nov24-partc`, `2026-11-26-final-integration`, `2026-11-28-c-fusion-ct`, `2026-11-28-fusion-sensitivity`, `2026-11-28-final-valid-w02`의 보고서, metrics, logs, scripts, manifest. 11/30 CT 수정 로컬 보고 및 합성 테스트 결과.
 - 모델: `two_tower/v6`, `deepfm/v3`, `session_gru/v2`. 최종 ZIP 해시 앞자리 `19712ebe…`(전체 해시는 원본 manifest 참조). `python -m src.evaluation.offline --split valid`로 동일 데이터·모델·config·평가 시점에서 비교, 최종 보고는 `--split test` 1회(#104). CT는 `python -m src.pipeline.retrain --pending` (격리된 TRAIN/합성 시연 또는 공식 TEST 평가 종료 뒤 운영 로그 사용).
 
-작성 시점의 한계: VALID·실험 수치는 C의 개발/실험 기록, TEST·A/B·응답 시간·CT 시연 수치는 main `03bba14`에 머지된 각 역할의 리포트에 근거한다. 이 보고서를 위해 추가 학습·평가·설정 변경은 하지 않았다. 배포 ZIP의 Drive 업로드 상태와 W9 교차 검증 결과는 팀 증빙으로 확인한다.
+작성 시점의 한계: VALID·실험 수치는 C의 개발/실험 기록, TEST·A/B·응답 시간·CT 시연 수치는 main `03bba14`에 머지된 각 역할의 리포트에 근거한다. 이 보고서를 위해 추가 학습·설정 변경은 하지 않았다. 12/04 W9 검증에서 C가 다시 실행한 것은 승인 모델의 VALID 공식 평가 1회와 TRAIN·VALID 데이터 점검뿐이다(9장). TEST는 다시 실행하지 않았다.
+
+## 9. W9 최종 교차 검증 (A ↔ C)
+
+AGENTS.md 9장 "최종 교차 검증 (W9)"의 A ↔ C 항목(데이터 leakage(test 기간 미사용, `as_of`), 분할, 지표 계산이 `metrics.py`만 쓰는지, 리포트 수치 재현)이다. 이 장은 **C가 직접 실행한 검증**이고, A의 독립 검증은 9.8의 확인란으로 남긴다. A 확인 전에는 A 항목을 통과로 표시하지 않는다. A 리포트(`docs/data_evaluation_report.md` 7장)의 같은 표와 항목을 맞췄다.
+
+### 9.1 검증 기준 commit 및 실행 환경
+
+| 항목 | 값 |
+|---|---|
+| 코드 | main `4e67203` (2026-12-04). 이 장을 더한 브랜치는 문서만 바꾼다 |
+| 설정 | main `configs/config.yaml` 그대로 (내용 sha256 `0cbc01a8…d760b`, LF 기준). 격리 작업 공간에서 `paths`만 바꿨다 |
+| 실행 환경 | Windows 11, AMD Ryzen 7 5700X (8코어 16스레드), 메모리 32GB, Python 3.12.13, torch 2.14.1+cpu, faiss-cpu 1.15.1, GPU 미사용, `PYTHONHASHSEED=42` |
+| 데이터 | A가 배포한 2026-11-24 최종 데이터(상품 매력도 σ 1.3) 중 학습용 묶음: products, users, meta, train, valid, ranking_train/valid, two_tower_train/valid, 각 meta. 13개 파일 sha256이 배포 `SHA256SUMS`와 일치. **TEST 파일(test, two_tower_test)은 C 환경에 없다** |
+| 모델 | 승인 배포 ZIP `GYEOL_PartC_Final_Models_20261128.zip` (27,682,526 bytes, sha256 `19712ebe77e1a52a5e924915f34897e88e24a8c9bbd32db2df6b7e3491b5c90f`). 압축을 푼 16개 모델 파일이 ZIP `SHA256SUMS.txt`와 모두 일치. ZIP 안 `CURRENT` = two_tower v6, deepfm v3, session_gru v2 |
+| 작업 공간 | 저장소 밖 격리 폴더(C 실험 폴더 `2026-12-04-w9-cross-validation/`). 저장소 `models/`·`data/`·운영 `CURRENT`는 쓰지 않았고, 실시간 로그는 빈 파일 |
+
+실행한 명령 (스크립트·로그는 위 실험 폴더 `scripts/`, `logs/`에 보관):
+
+```bash
+python -I scripts/prepare_workspace.py <repo> <w9> <dataset> <model.zip>   # 데이터·모델 해시 확인, 격리 config 생성
+python -I scripts/check_leakage.py <repo> <w9> <dataset>                    # 9.2·9.3 (24개 항목)
+GYEOL_CONFIG_PATH=<w9>/workspace/config.yaml PYTHONHASHSEED=42 \
+  uv run python -m src.evaluation.offline --split valid                     # 9.5 공식 VALID 재현
+python -I scripts/check_test_evidence.py <repo> <w9>                        # 9.6 (35개 항목, TEST 재실행 없음)
+```
+
+### 9.2 데이터 누수 검증
+
+| 확인 | 방법 | 결과 |
+|---|---|---|
+| 승인 모델의 학습 데이터 끝 | 세 모델 `meta.json`의 `data.train_end` | 모두 2019-10-12 09:04:26 = 분할 train_end. VALID as_of 이하, TEST as_of(2019-10-23 22:14:22) 미만 |
+| 학습 코드 | 세 모델 meta의 `git_commit` | 모두 `2eb980b`, main 이력에 포함 |
+| 학습 입력 파일 | 학습기 코드 | Two-Tower `train_v2_holdout`은 이름에 valid·test가 들어간 파일을 읽으면 오류를 낸다(`candidate/train_v2_holdout.py:69-71`). DeepFM `train_v3`는 `ranking_train`과 TRAIN 이벤트로 학습하고 VALID는 평가에만 쓴다(`ranking/train_v3.py:265-266, 366-369`). GRU `final`은 valid를 평가 케이스 생성에만 읽고 학습·어휘는 train_end 이전 케이스만 쓴다(`session/train.py:223-227, 254-257`) |
+| 학습 파일의 시각 | 실제 데이터 | two_tower_train 최대 09:00:31, ranking_train 최대 09:03:57 (모두 train_end 전) |
+| DeepFM 상품 CTR 스냅숏 | v3 `artifact.json`·`item_snapshot.npz` | `snapshot_time` = train_end. 노출 합계 485,680 = TRAIN 노출 수(VALID 60,380건 미포함), 클릭 합계 157,436 = TRAIN 클릭 라벨 수 |
+| 평가 시점(as_of) | 코드 | 오프라인 러너는 `timestamp < as_of` 이벤트만 FeatureStore·인기·트렌딩에 쓴다(`recommendation/pipeline.py:113`). `ModelSet`은 `train_end > as_of`인 버전을 거부한다(`serving/models.py:179`) |
+| persona | 코드 검색 | C 모델의 입력에 persona가 없다(`candidate/features_v2.py:14`, `ranking/features_v2.py:6,16`, `ranking/dataset_v2.py:177`, decisions C "세션 GRU 인코더"). A 리포트 1.1과 같은 결론 |
+
+### 9.3 데이터 분할·시간 경계·네거티브 검증
+
+| 확인 | 결과 |
+|---|---|
+| 시간 기반 8:1:1 | train 800,000 / valid 100,000 / test 100,000(meta 값, 파일 미열람) = 0.8 / 0.1 / 0.1 |
+| 경계 | train [2018-09-24 14:23:26, 2019-10-12 09:04:25] < train_end ≤ valid [2019-10-12 09:04:26, 2019-10-23 22:13:24] < valid_end. train·valid의 event_id 겹침 없음 |
+| 학습·평가 파일 구간 | two_tower_valid, ranking_valid 모두 [train_end, valid_end) 안 |
+| Two-Tower 랜덤 1:4 | two_tower_train 양성 38,928 / 음성 155,712, two_tower_valid 4,996 / 19,984. 모든 (사용자, 시각) 묶음이 정확히 1:4. 음성 상품은 모두 표본 시각 이전 등록. 양성 수 = TRAIN 구매 수. v6 meta `negative_ratio` 4, `negative_sampling` resample(epoch마다 균등 1:4 재추출), 차원 32 |
+| 랭킹 네거티브 | ranking_train 485,680행 = TRAIN 노출 수, ranking_valid 60,380행 = VALID 노출 수. 클릭 라벨 비율 0.3242, 비클릭 노출이 음성(`impression_no_click`) |
+
+24개 항목 모두 통과(`logs/check_leakage.json`).
+
+### 9.4 지표 구현 검증
+
+| 위치 | 근거 |
+|---|---|
+| 공식 러너 | `src/evaluation/offline.py:63`이 `src.evaluation.metrics`의 `auc, coverage, hit_rate_at_k, ndcg_at_k, recall_at_k`만 쓴다 |
+| C 학습·선택 | DeepFM `auc_of`는 `metrics.auc`를 감싼 함수다(`ranking/train_v2.py:39, 89-91`, train_v3도 사용). GRU는 `hit_rate_at_k, mrr, ndcg_at_k`(`session/train.py:36`). Two-Tower 평가는 공식 함수를 주입받는다(`candidate/evaluate.py:3, 59`). C 코드에 지표를 따로 구현한 곳은 없다 |
+| 리포트 계산식 | 부록 A.3의 NDCG(같은 정답 한 번, IDCG = min(\|R\|, K)), Coverage(분모 = as_of까지 등록 상품), warm 판별(`n_events_total` ≥ 5)이 `metrics.py`·`offline.py:451-453`과 같다 |
+
+### 9.5 VALID 수치 재현 결과
+
+승인 모델 v6/v3/v2와 main 설정(세션 결합 w = 0.2, 노출 벌점 포함)으로 공식 러너를 다시 돌렸다. as_of = train_end, 이벤트는 TRAIN만, 실행 77초.
+
+| 지표 | 4.1절 (11/28) | 재현 (12/04, main `4e67203`) | 차이 |
+|---|---:|---:|---:|
+| Recall@300 (warm 1,013명) | 0.3345 | 0.3344860137 | 0 |
+| Ranking AUC (노출 60,380건) | 0.7267 | 0.7267097937 | 0 |
+| HitRate@50 (1,295명) | 0.2193 | 0.2193050193 | 0 |
+| NDCG@50 (1,295명) | 0.0471 | 0.0470581080 | 0 |
+| Coverage@50 (상품 94,808개) | 0.2298 | 0.2298012826 | 0 |
+
+- 다섯 지표 모두 11/28 실행(코드 `d0276b1` + 같은 설정)과 소수점 10자리까지 같다. stub 모델 없음, 후보 0개 사용자 0명. Ranking AUC는 DeepFM v3 `meta.json`에 기록된 학습기 VALID AUC(0.7267097937)와도 같다.
+- 베이스라인 two_tower_only만 11/28과 다르다(HitRate@50 0.2100 → 0.2255). 그 뒤 머지된 #99(D, two_tower_only에 cold start 폴백 추가)의 의도된 변화이고, full_pipeline과 목표 지표에는 영향이 없다.
+- 이 VALID 수치는 w = 0.2 선택에 쓰였으므로 선택 편향이 있다(4.1절).
+
+### 9.6 공식 TEST 결과 및 모델 버전 확인
+
+TEST는 다시 실행하지 않았고 TEST 행도 읽지 않았다. 커밋된 `docs/offline_evaluation_test.json`·`docs/latency.json`을 대조했다(35개 항목 모두 통과, `logs/check_test_evidence.json`).
+
+| 확인 | 결과 |
+|---|---|
+| 평가 조건 | split test, as_of 2019-10-23 22:14:22 = 분할 valid_end, 모델 {two_tower 6, deepfm 3, session_gru 2}, stub 없음, 경고 없음, 후보 300 / 평가 50, 후보 0개 사용자 0명 |
+| 지표 | Recall@300 0.346165, AUC 0.728544, HitRate@50 0.241440, NDCG@50 0.052684(미달), Coverage 0.210623. 4.2절 값과 일치 |
+| 개선율 | 전략별 원값으로 다시 계산한 8개 개선율이 JSON 값과 일치(예: NDCG vs popular +343.96%) |
+| 집단 | warm 896 + cold 243 = 1,139명. warm·cold HitRate 가중 평균이 전체 HitRate와 일치 |
+| 응답 시간 | `latency.json` 측정 시각이 TEST JSON의 측정 시각과 같다(같은 실행). Redis, 각 100회: 후보 생성 p95 1.650ms, 추천 warm 8.011ms, cold 3.685ms, 피처 조회 0.266ms, 모두 예산 안 |
+| 모델 버전 | TEST 평가 모델은 v6/v3/v2이고 그 학습 데이터 끝은 TEST as_of보다 11일 이르다(9.2). CT 시연 버전 v7/v4/v3은 TEST 기간 로그까지 학습해 `ModelSet`이 TEST as_of에서 거부하며, TEST 결과로 인용하지 않는다 |
+
+### 9.7 발견 사항 및 미해결 항목
+
+| 항목 | 상태 | 담당 |
+|---|---|---|
+| 누수·분할·네거티브·지표 경로 | C 측 검증에서 문제 없음 | C 완료 |
+| VALID 재현 | 완전 일치 | C 완료 |
+| TEST 증빙 | 커밋된 JSON 내부 일관성·모델 버전 확인. **TEST 데이터 자체와의 대조는 C가 할 수 없다**(C 환경에 TEST 파일 없음). TEST 데이터 해시와 data_v6 동일성은 A가 확인해야 한다 | A 대기 |
+| 데이터 동일성 | C 학습 데이터(2026-11-24 배포)와 A의 data_v6가 같은 데이터인지 C는 해시로 대조할 수 없다. 분할 경계·건수, VALID 구매자 수(1,295 / warm 1,013)는 A 리포트와 같다 | A 확인 요청 |
+| 제출 환경 `CURRENT` | D의 CT 시연이 `CURRENT`를 v7/v4/v3로 바꿨다(`docs/ct_report.md` 1장). 최종 통합 환경이 v6/v3/v2로 되돌려졌는지는 이 검증 범위 밖이다. C 저장소 사본에는 `CURRENT`가 없다(운영 값 미변경) | D 확인 필요 |
+| persona 미결 사항 | A 미결 "`users.persona`를 모델 피처에서 제외할지 — A, C": 위 9.2대로 C 모델은 persona를 쓰지 않는다. A가 확인하면 A 구역에서 닫는다 | A 확인 요청 |
+| 경미한 문서·코드 | 로더 docstring 두 곳이 `valid_end`라고 쓰지만 실제 기준은 `train_end`(`ranking/loader.py:12`, `session/loader.py:7`). `candidate/verify_v2.py:171`의 `print`. 동작에는 영향 없음, 코드 동결 전 수정하지 않음 | C (기록만) |
+
+### 9.8 A 파트 교차 검증 확인란
+
+A(데이터·평가)가 독립적으로 확인한 뒤 표시한다. A 리포트 7장의 표와 같은 항목이다.
+
+| 항목 | A 확인 방법 (제안) | C 측 근거 | A 결과 |
+|---|---|---|---|
+| test 기간 데이터 미사용 | C 학습 스크립트가 읽는 분할 파일과 학습 구간 끝 확인 | 9.2 | [ ] |
+| as_of 준수 | 평가 피처가 as_of 이전 로그만 쓰는지 (`OfflineRunner.from_events`) | 9.2 | [ ] |
+| 분할 경계 일치 | 모든 학습 데이터가 같은 `meta.json` 경계를 쓰는지 (`validate_data` 5번 영역) | 9.3 | [ ] |
+| 지표 계산 | C 리포트 수치가 `src/evaluation/metrics.py`로만 계산됐는지 | 9.4 | [ ] |
+| 리포트 수치 재현 | VALID는 같은 데이터·모델로 다시 계산, TEST는 #104 결과와 data_v6 TEST 분할 대조 | 9.5, 9.6 | [ ] |
+| 데이터 동일성 | C가 받은 2026-11-24 배포 파일과 data_v6 해시 비교 | 9.1 | [ ] |
+| persona 미결 사항 종료 | C 모델이 persona를 쓰지 않는지 확인 후 A 구역에서 닫기 | 9.2 | [ ] |
 
 ## 부록. 평가 프로토콜
 
