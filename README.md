@@ -176,6 +176,26 @@ docker compose up --build    # Redis + API(:8000) + 대시보드(:8501) + 실시
 - 속도: 초당 추천 `requests_per_second`(2)회. 끄려면 `realtime.enabled: false` 또는 `docker compose stop simulator`.
 - 응답 시간을 잴 때는 부하가 섞이지 않게 먼저 `docker compose stop simulator`를 한다.
 
+### 시연 화면 (선택)
+
+`docker compose up`으로 API가 떠 있을 때, 검색·추천·재학습을 한 화면에서 보여 주는 시연용 웹 페이지다 (`scripts/demo_web.py`, 표준 라이브러리 HTTP 서버). 평가 결과는 대시보드(:8501)에서 본다.
+
+```bash
+uv run python -m scripts.demo_web --port 8600          # http://localhost:8600
+# 다른 PC에서 열 때: --host 0.0.0.0, compose 파일을 더 쓸 때: --compose-file 을 여러 번
+```
+
+| 메뉴 | 내용 |
+|---|---|
+| 1 시스템 | 컨테이너 상태, 운영 모델 버전(`CURRENT`), 배치·실시간 이벤트 수 |
+| 2 검색 | 텍스트, 사진, 사진 + 바꿀 속성("회색으로") 예시 카드와 사진 올리기 |
+| 3 추천 | 사용자별 추천 10개와 reason·탐색 표시, 상품 조회 이벤트를 보낸 뒤 세션 관심이 바뀐 추천 |
+| 4 재학습 | CT 모니터 요청 → 재학습 job 실행·진행 표시 → 운영 교체·되돌리기 |
+
+- 예시 사진은 카탈로그 이미지(`paths.data_dir`)를 쓰므로 `data/images/`가 있어야 보인다.
+- 3 추천의 조회 버튼은 실제로 `POST /api/events`를 보내 서버 상태(피처·실시간 로그)를 바꾼다.
+- 4 재학습은 호스트에서 `python -m src.pipeline.retrain --pending`(약 15분)과 `src.pipeline.monitor.compare`를 실행하고, 운영 교체·되돌리기는 `models/<model>/CURRENT`를 바꾼다. 시연 환경에서만 쓴다. 재학습 job을 API와 다른 CPU에 묶으려면 `--retrain-cpus 8-15`(taskset 형식)를 준다.
+
 ### 응답 시간 측정
 
 서버를 띄운 상태에서 명세 조건(warm-up 10회 후 100회 호출의 p95)으로 검색·추천 API, 후보 추출, 피처 조회를 잰다. 예산은 `configs/config.yaml`의 `latency.budgets_ms`이고, 하나라도 넘으면 종료 코드 1이다.
